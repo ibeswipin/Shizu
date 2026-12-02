@@ -19,6 +19,7 @@ from pyrogram.methods.utilities.idle import idle
 
 from shizu import auth, database, loader
 from shizu.besafe import BeSafe
+from shizu.mediaguard import MediaSessionGuard
 from shizu.ratelimit import ApiLimiter
 from shizu.security import SafeMode
 
@@ -39,6 +40,7 @@ async def main():
         await app.initialize()
         db = database.db
         ApiLimiter(db).attach(app)
+        MediaSessionGuard().attach(app)
         modules = loader.ModulesManager(app, db, me)
         guard = BeSafe()
         await guard.protect_secrets(app, tapp)
