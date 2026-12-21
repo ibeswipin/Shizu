@@ -36,6 +36,7 @@
 
 # meta banner: https://github.com/ibeswipin/Shizu/raw/refs/heads/beta/assets/banners/ShizuTester.png
 
+import asyncio
 import contextlib
 import datetime
 import html
@@ -55,7 +56,28 @@ from shizu.diagnostics import profiler, reports
 class TesterMod(loader.Module):
     """Userbot self-testing tools"""
 
-    strings = {}
+    strings = {
+        "ping": "🏓 Pong! <code>{}</code> ms",
+        "invalid_verb": "❌ Invalid verbosity level",
+        "no_logs_": "📭 No logs found at verbosity level {} ({})",
+        "suspend": "⏸️ Suspending for {} seconds...",
+        "suspend_invalid_time": "❌ Invalid time value",
+        "perf_reset": "📊 Performance stats reset",
+        "perf_empty": "📭 No performance data available",
+        "perf_title": "⏱️ <b>Performance Stats</b>\nUptime: {}",
+        "perf_errors": "Errors: {}",
+        "perf_command": "Command",
+        "perf_watcher": "Watcher",
+        "perf_line": "{} <b>{}</b> [{}]\n  Calls: {} | Avg: {}ms | Slowest: {}ms | Total: {}s {}",
+        "report_owner_only": "🔒 Only the owner can view reports",
+        "report_expired": "⏰ Report has expired",
+        "report_preview": "📨 Report for support chat: {}",
+        "btn_report_send": "✅ Send",
+        "btn_report_cancel": "❌ Cancel",
+        "report_failed": "❌ Failed to send report: {}",
+        "report_sent": "✅ Report sent",
+        "report_cancelled": "❌ Report cancelled",
+    }
     REPORT_PREFIX = "shizu_report:"
 
     @loader.command()
@@ -107,13 +129,12 @@ class TesterMod(loader.Module):
         """Suspend the userbot for a certain time (n seconds)"""
 
         try:
-            await message.answer(
-                self.strings("suspend").format(int(message.get_args()))
-            )
-            time.sleep(int(message.get_args()))
-
+            duration = int(message.get_args())
         except ValueError:
-            await message.answer(self.strings("suspend_invalid_time"))
+            return await message.answer(self.strings("suspend_invalid_time"))
+
+        await message.answer(self.strings("suspend").format(duration))
+        await asyncio.sleep(duration)
 
     @loader.command()
     async def perf(self, app: Client, message: types.Message):

@@ -75,11 +75,145 @@ async def spawn_pty(cmd: str, term: str = "dumb"):
 class TerminalMod(loader.Module):
     """Terminal"""
 
-    strings = {}
+    strings = {
+        "no_args": "❌ No command specified",
+        "wait": "⏳ Executing...",
+        "running": "⏳ Running...",
+        "done": "✅ Done (exit code {})",
+        "confirm_title": "🛡 <b>Confirm dangerous command</b>",
+        "confirm_prompt": "Execute: <code>{}</code>\n\nReply with <code>/yes</code> to confirm or <code>/no</code> to cancel.",
+        "confirm_expired": "⏰ Confirmation expired. Command cancelled.",
+        "confirm_denied": "❌ Command cancelled.",
+        "confirm_executed": "✅ Confirmed. Executing...",
+        "no_pending": "❌ No pending confirmation.",
+    }
 
     def __init__(self):
         self._procs = {}
         self._web = None
+        self._pending_confirmations: dict[int, tuple[str, int, int]] = {}
+
+    DANGEROUS_CMDS = frozenset(
+        {
+            "rm",
+            "mkfs",
+            "dd",
+            "shutdown",
+            "reboot",
+            "poweroff",
+            "init",
+            "systemctl",
+            "service",
+            "docker",
+            "kubectl",
+        }
+    )
+
+    def _is_dangerous(self, cmd: str) -> bool:
+        first = cmd.strip().split()[0] if cmd.strip() else ""
+        return first in self.DANGEROUS_CMDS
+
+    def _confirm_key(self, chat_id: int, user_id: int) -> int:
+        return chat_id * 100000 + user_id
+
+    async def _ask_confirmation(
+        self, app: Client, message: types.Message, cmd: str
+    ) -> bool:
+        """Ask owner to confirm a dangerous command. Returns True if confirmed."""
+        sender = message.from_user.id if message.from_user else None
+        chat_id = message.chat.id
+        key = self._confirm_key(chat_id, sender)
+
+        self._pending_confirmations[key] = (cmd, chat_id, message.id)
+
+        confirm_msg = await message.answer(
+            self.strings("confirm_title")
+            + "\n\n"
+            + self.strings("confirm_prompt").format(cmd),
+        )
+
+        # Auto-expire after 60 seconds
+        async def expire():
+            await asyncio.sleep(60)
+            if key in self._pending_confirmations:
+                self._pending_confirmations.pop(key, None)
+                with contextlib.suppress(Exception):
+                    await confirm_msg.edit(
+                        self.strings("confirm_expired")
+                    )
+
+        asyncio.create_task(expire())
+        return False  # Wait for user reply
+
+    @loader.command(aliases=["yes"])
+    async def confirm_yes(self, app: Client, message: types.Message):
+        """Confirm a pending dangerous command."""
+        sender = message.from_user.id if message.from_user else None
+        chat_id = message.chat.id
+        key = self._confirm_key(chat_id, sender)
+
+        pending = self._pending_confirmations.pop(key, None)
+        if not pending:
+            return await message.answer(self.strings("no_pending"))
+
+        cmd, _, orig_msg_id = pending
+        await message.answer(self.strings("confirm_executed"))
+
+        # Re-send the terminal command with confirmation bypass
+        fake_message = message
+        # Execute directly without asking again
+        process, master = await spawn_pty(cmd, "dumb")
+        output = bytearray()
+        loop = asyncio.get_running_loop()
+
+        def on_read():
+            try:
+                data = os.read(master, 4096)
+            except OSError:
+                data = b""
+
+            if not data:
+                return loop.remove_reader(master)
+
+            output.extend(data)
+            del output[:-65536]
+
+        loop.add_reader(master, on_read)
+        new_msg = await message.answer(self.strings("wait"))
+        key2 = (new_msg.chat.id, new_msg.id)
+        self._procs[key2] = (master, sender)
+
+        wait = asyncio.create_task(process.wait())
+        shown = None
+        try:
+            while True:
+                done, _ = await asyncio.wait({wait}, timeout=3)
+                if done:
+                    await asyncio.sleep(0.3)
+
+                text = self._render(cmd, output, process.returncode if done else None)
+                if text != shown:
+                    with contextlib.suppress(Exception):
+                        await new_msg.answer(text)
+                    shown = text
+
+                if done:
+                    break
+        finally:
+            self._procs.pop(key2, None)
+            loop.remove_reader(master)
+            os.close(master)
+
+    @loader.command(aliases=["no"])
+    async def confirm_no(self, app: Client, message: types.Message):
+        """Cancel a pending dangerous command."""
+        sender = message.from_user.id if message.from_user else None
+        chat_id = message.chat.id
+        key = self._confirm_key(chat_id, sender)
+
+        if self._pending_confirmations.pop(key, None):
+            return await message.answer(self.strings("confirm_denied"))
+        return await message.answer(self.strings("no_pending"))
 
     @loader.command(aliases=["t"])
     async def terminal(self, app: Client, message: types.Message):
@@ -87,6 +221,11 @@ class TerminalMod(loader.Module):
 
         if not args:
             return await message.answer(self.strings("no_args"))
+
+        if self._is_dangerous(args):
+            confirmed = await self._ask_confirmation(app, message, args)
+            if not confirmed:
+                return
 
         sender = message.from_user.id if message.from_user else None
         message = await message.answer(self.strings("wait"))

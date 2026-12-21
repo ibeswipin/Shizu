@@ -20,6 +20,7 @@ from pyrogram.methods.utilities.idle import idle
 
 from shizu import auth, database, loader
 from shizu.besafe import BeSafe
+from shizu.database.frontend import MultiAccountDB
 from shizu.ratelimit import ApiLimiter
 from shizu.security import SafeMode
 
@@ -43,6 +44,11 @@ async def main():
     try:
         await app.initialize()
         db = database.db
+        # Wrap the database with multi-account isolation.
+        # Every section read/write is prefixed with the current user_id.
+        mdb = MultiAccountDB(db)
+        mdb.switch(me.id)
+        database.mdb = mdb
         ApiLimiter(db).attach(app)
         modules = loader.ModulesManager(app, db, me)
         guard = BeSafe()

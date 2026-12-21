@@ -517,7 +517,16 @@ async def send_rich(
                 exc_info=True,
             )
     if inline is None:
-        raise RuntimeError("Inline bot is unavailable for rich messages")
+        # Inline bot unavailable — fall back to plain text
+        text = fallback_text or str(payload.get("html", "")) if isinstance(payload, dict) else fallback_text or ""
+        if not text:
+            text = str(payload) if not isinstance(payload, dict) else str(payload.get("blocks", ""))
+        return await app.send_message(
+            chat_id=message.chat.id if not isinstance(message, int) else message,
+            text=text,
+            parse_mode="HTML",
+            reply_to_message_id=reply_to_message_id,
+        )
     if reply_to_message_id is None and not isinstance(message, int):
         outgoing = getattr(message, "outgoing", False) or getattr(
             getattr(message, "from_user", None), "is_self", False

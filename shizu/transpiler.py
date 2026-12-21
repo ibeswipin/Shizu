@@ -84,6 +84,122 @@ _TL_MODULE_MAP = {
 # Userbot framework imports that collapse into ``shizu``.
 _FRAMEWORK_MODULES = frozenset({"heroku", "hikka"})
 
+# Dangerous constructs that third-party modules must not use.
+# When detected, the module is flagged for safe-mode isolation or blocking.
+_DANGEROUS_IMPORTS = frozenset(
+    {
+        "os",
+        "subprocess",
+        "shutil",
+        "socket",
+        "ctypes",
+        "multiprocessing",
+        "threading",
+        "builtins",
+    }
+)
+_DANGEROUS_CALLS = frozenset(
+    {
+        "eval",
+        "exec",
+        "compile",
+        "__import__",
+        "getattr",
+        "setattr",
+        "delattr",
+        "open",
+        "input",
+        "breakpoint",
+    }
+)
+_DANGEROUS_ATTRS = frozenset(
+    {
+        "__class__",
+        "__bases__",
+        "__subclasses__",
+        "__globals__",
+        "__builtins__",
+        "__import__",
+        "__code__",
+        "__closure__",
+        "__dict__",
+        "__module__",
+        "__name__",
+        "__qualname__",
+    }
+)
+
+
+@dataclass
+class SafetyReport:
+    """Result of scanning module source for dangerous constructs."""
+
+    safe: bool
+    blocked: bool
+    reasons: list[str]
+
+
+class SafetyScanner(ast.NodeVisitor):
+    """Walks the AST and flags dangerous constructs."""
+
+    def __init__(self) -> None:
+        self.reasons: list[str] = []
+        self.blocked = False
+
+    def _add(self, node, message: str) -> None:
+        lineno = getattr(node, "lineno", 0)
+        self.reasons.append(f"line {lineno}: {message}")
+        self.blocked = True
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            root = alias.name.split(".")[0]
+            if root in _DANGEROUS_IMPORTS:
+                self._add(node, f"importing {alias.name} is not allowed")
+        self.generic_visit(node)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if node.module:
+            root = node.module.split(".")[0]
+            if root in _DANGEROUS_IMPORTS:
+                self._add(node, f"from {node.module} import ... is not allowed")
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        func = node.func
+        name = ""
+        if isinstance(func, ast.Name):
+            name = func.id
+        elif isinstance(func, ast.Attribute):
+            name = func.attr
+        if name in _DANGEROUS_CALLS:
+            self._add(node, f"calling {name}() is not allowed")
+        self.generic_visit(node)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        if node.attr in _DANGEROUS_ATTRS:
+            self._add(node, f"accessing {node.attr} is not allowed")
+        self.generic_visit(node)
+
+
+def scan_safety(source: str) -> SafetyReport:
+    """Scan module source for dangerous constructs.
+
+    Returns a SafetyReport with ``safe=False`` when dangerous code is found.
+    ``blocked=True`` means the module must not be loaded at all.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return SafetyReport(safe=True, blocked=False, reasons=[])
+    scanner = SafetyScanner()
+    scanner.visit(tree)
+    return SafetyReport(
+        safe=not scanner.blocked,
+        blocked=scanner.blocked,
+        reasons=scanner.reasons,
+    )
+
 
 @dataclass
 class TranspileResult:

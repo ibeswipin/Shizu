@@ -16,6 +16,18 @@ ok() { printf '%s✓%s %s\n' "$GREEN" "$RESET" "$1"; }
 die() { printf '%sError:%s %s\n' "$RED" "$RESET" "$1" >&2; exit 1; }
 warn() { printf '%sWarning:%s %s\n' "$AMBER" "$RESET" "$1" >&2; }
 
+# Выполнить команду через sudo (не зависает на пароль)
+run_sudo() {
+    if [[ $EUID -eq 0 ]]; then
+        "$@" || warn "Команда не выполнена: $*"
+    elif sudo -n true 2>/dev/null; then
+        sudo "$@" || warn "Команда не выполнена: $*"
+    else
+        warn "sudo требует пароль, пропускаем: $* (запустите от root или настройте sudo без пароля)"
+    fi
+    return 0
+}
+
 trap 'printf "\n%sInstallation failed at line %s.%s Fix the error above and run bash install.sh again.\n" "$RED" "$LINENO" "$RESET" >&2' ERR
 
 case "$(uname -s)" in
@@ -338,25 +350,46 @@ handle_existing() {
     if [[ -n "${REINSTALL:-}" ]]; then
         step "Переустановка (сессия Telegram сохраняется)..."
         # Stop and disable the service before removal
-        sudo systemctl stop "$service_name" 2>/dev/null || true
-        sudo systemctl disable "$service_name" 2>/dev/null || true
-        systemctl --user stop "$service_name" 2>/dev/null || true
-        systemctl --user disable "$service_name" 2>/dev/null || true
-        
-        # Remove venv and installer, keep data
-        rm -rf "$SHIZU_ROOT/.venv" "$SHIZU_ROOT/.installer" "$SHIZU_ROOT/.venv.next"
-        for old in "$SHIZU_ROOT"/.venv.old.*; do
-            [[ -d "$old" ]] && rm -rf "$old"
-        done
+        run_sudo systemctl stop "$service_name" 2>/dev/null || true
+        run_sudo systemctl disable "$service_name" 2>/dev/null || true
+        timeout 5 systemctl --user stop "$service_name" 2>/dev/null || true
+        timeout 5 systemctl --user disable "$service_name" 2>/dev/null || true
+
+        # Remove venv and installer (if exist)
+        if [[ -d "$SHIZU_ROOT/.venv" || -d "$SHIZU_ROOT/.installer" || -d "$SHIZU_ROOT/.venv.next" || -n "$(ls -A "$SHIZU_ROOT"/.venv.old.* 2>/dev/null)" ]]; then
+            rm -rf "$SHIZU_ROOT/.venv" "$SHIZU_ROOT/.installer" "$SHIZU_ROOT/.venv.next"
+            for old in "$SHIZU_ROOT"/.venv.old.*; do [[ -d "$old" ]] && rm -rf "$old"; done
+            ok "Виртуальные среды удалены"
+        else
+            info "Виртуальные среды уже удалены"
+        fi
+
+        # Remove caches (if exist)
+        if find . -type d -name "__pycache__" -print -quit 2>/dev/null | grep -q .; then
+            find . -type d -name "__pycache__" -exec rm -rf {} +
+            rm -rf .cache/ .ruff_cache
+            rm -f shizu.log* shizu.log.* .python pip-log.txt pip-delete-this-directory.txt
+            ok "Кэш удалён"
+        else
+            info "Кэш уже удалён"
+        fi
+
         # Remove systemd unit if exists
         if [[ -f "/etc/systemd/system/$service_name" ]]; then
-            sudo rm -f "/etc/systemd/system/$service_name" 2>/dev/null || rm -f "/etc/systemd/system/$service_name" 2>/dev/null
-            sudo systemctl daemon-reload 2>/dev/null || systemctl daemon-reload 2>/dev/null
+            run_sudo rm -f "/etc/systemd/system/$service_name"
+            run_sudo systemctl daemon-reload 2>/dev/null || true
+            ok "Системный systemd сервис удалён"
+        else
+            info "Системный systemd сервис не найден"
         fi
-        # Remove user service
-        rm -f "$HOME/.config/systemd/user/$service_name"
-        systemctl --user daemon-reload 2>/dev/null || true
-        
+        if [[ -f "$HOME/.config/systemd/user/$service_name" ]]; then
+            rm -f "$HOME/.config/systemd/user/$service_name"
+            timeout 5 systemctl --user daemon-reload 2>/dev/null || true
+            ok "Пользовательский systemd сервис удалён"
+        else
+            info "Пользовательский systemd сервис не найден"
+        fi
+
         # Reset state but keep telegram session info
         python3 -c "
 import json, os
@@ -377,20 +410,64 @@ if os.path.exists(state_file):
         step "Удаление всего (сессия Telegram сохраняется)..."
         read -rp "Точно удалить ВСЁ кроме сессии Telegram? [yes/NO]: " confirm
         [[ "$confirm" == "yes" ]] || die "Отменено"
-        
+
         # Stop and disable the service
-        sudo systemctl stop "$service_name" 2>/dev/null || true
-        sudo systemctl disable "$service_name" 2>/dev/null || true
-        systemctl --user stop "$service_name" 2>/dev/null || true
-        systemctl --user disable "$service_name" 2>/dev/null || true
-        
-        rm -rf "$SHIZU_ROOT/.venv" "$SHIZU_ROOT/.installer" "$SHIZU_ROOT/.venv.next" "$SHIZU_ROOT/config.ini" "$SHIZU_ROOT/data" "$SHIZU_ROOT/sessions" "$SHIZU_ROOT/backup.key"
-        for old in "$SHIZU_ROOT"/.venv.old.*; do [[ -d "$old" ]] && rm -rf "$old"; done
-        sudo rm -f "/etc/systemd/system/$service_name" 2>/dev/null
-        sudo systemctl daemon-reload 2>/dev/null || true
-        rm -f "$HOME/.config/systemd/user/$service_name"
-        systemctl --user daemon-reload 2>/dev/null || true
-        rm -rf "$SHIZU_ROOT/.installer"
+        run_sudo systemctl stop "$service_name" 2>/dev/null || true
+        run_sudo systemctl disable "$service_name" 2>/dev/null || true
+        timeout 5 systemctl --user stop "$service_name" 2>/dev/null || true
+        timeout 5 systemctl --user disable "$service_name" 2>/dev/null || true
+
+        # Remove venv and installer (if exist)
+        if [[ -d "$SHIZU_ROOT/.venv" || -d "$SHIZU_ROOT/.installer" || -d "$SHIZU_ROOT/.venv.next" || -n "$(ls -A "$SHIZU_ROOT"/.venv.old.* 2>/dev/null)" ]]; then
+            rm -rf "$SHIZU_ROOT/.venv" "$SHIZU_ROOT/.installer" "$SHIZU_ROOT/.venv.next"
+            for old in "$SHIZU_ROOT"/.venv.old.*; do [[ -d "$old" ]] && rm -rf "$old"; done
+            ok "Виртуальные среды удалены"
+        else
+            info "Виртуальные среды уже удалены"
+        fi
+
+        # Remove config and data (if exist)
+        if [[ -f "$SHIZU_ROOT/config.ini" || -d "$SHIZU_ROOT/data" || -d "$SHIZU_ROOT/sessions" || -f "$SHIZU_ROOT/backup.key" ]]; then
+            rm -rf "$SHIZU_ROOT/config.ini" "$SHIZU_ROOT/data" "$SHIZU_ROOT/sessions" "$SHIZU_ROOT/backup.key"
+            ok "Конфигурация и данные удалены"
+        else
+            info "Конфигурация уже удалена"
+        fi
+
+        # Remove systemd units (if exist)
+        if [[ -f "/etc/systemd/system/$service_name" ]]; then
+            run_sudo rm -f "/etc/systemd/system/$service_name"
+            run_sudo systemctl daemon-reload 2>/dev/null || true
+            ok "Системный systemd сервис удалён"
+        else
+            info "Системный systemd сервис не найден"
+        fi
+        if [[ -f "$HOME/.config/systemd/user/$service_name" ]]; then
+            rm -f "$HOME/.config/systemd/user/$service_name"
+            timeout 5 systemctl --user daemon-reload 2>/dev/null || true
+            ok "Пользовательский systemd сервис удалён"
+        else
+            info "Пользовательский systemd сервис не найден"
+        fi
+
+        # Remove installer (if exist)
+        if [[ -d "$SHIZU_ROOT/.installer" ]]; then
+            rm -rf "$SHIZU_ROOT/.installer"
+            ok "Инсталятор удалён"
+        else
+            info "Инсталятор уже удалён"
+        fi
+
+        # Remove caches (if exist)
+        if find . -type d -name "__pycache__" -print -quit 2>/dev/null | grep -q .; then
+            find . -type d -name "__pycache__" -exec rm -rf {} +
+            rm -rf .cache/ .ruff_cache
+            rm -f shizu.log* shizu.log.* .python pip-log.txt pip-delete-this-directory.txt
+            ok "Кэш удалён"
+        else
+            info "Кэш уже удалён"
+        fi
+
         ok "Всё удалено, сессия Telegram сохранена"
         exit 0
     fi
@@ -399,20 +476,72 @@ if os.path.exists(state_file):
         step "Полное удаление (остаётся только исходный код)..."
         read -rp "Точно удалить ВСЁ кроме исходного кода? [yes/NO]: " confirm
         [[ "$confirm" == "yes" ]] || die "Отменено"
-        
+
         # Stop and disable the service
-        sudo systemctl stop "$service_name" 2>/dev/null || true
-        sudo systemctl disable "$service_name" 2>/dev/null || true
-        systemctl --user stop "$service_name" 2>/dev/null || true
-        systemctl --user disable "$service_name" 2>/dev/null || true
-        
-        rm -rf "$SHIZU_ROOT/.venv" "$SHIZU_ROOT/.installer" "$SHIZU_ROOT/.venv.next" "$SHIZU_ROOT/config.ini" "$SHIZU_ROOT/data" "$SHIZU_ROOT/sessions" "$SHIZU_ROOT/backup.key" "$SHIZU_ROOT/shizu.session" "$SHIZU_ROOT/telethon_sessions.key" "$SHIZU_ROOT/telethon_sessions.sqlite3"
-        for old in "$SHIZU_ROOT"/.venv.old.*; do [[ -d "$old" ]] && rm -rf "$old"; done
-        sudo rm -f "/etc/systemd/system/$service_name" 2>/dev/null
-        sudo systemctl daemon-reload 2>/dev/null || true
-        rm -f "$HOME/.config/systemd/user/$service_name"
-        systemctl --user daemon-reload 2>/dev/null || true
-        rm -rf "$SHIZU_ROOT/.installer"
+        run_sudo systemctl stop "$service_name" 2>/dev/null || true
+        run_sudo systemctl disable "$service_name" 2>/dev/null || true
+        timeout 5 systemctl --user stop "$service_name" 2>/dev/null || true
+        timeout 5 systemctl --user disable "$service_name" 2>/dev/null || true
+
+        # Remove venv and installer (if exist)
+        if [[ -d "$SHIZU_ROOT/.venv" || -d "$SHIZU_ROOT/.installer" || -d "$SHIZU_ROOT/.venv.next" || -n "$(ls -A "$SHIZU_ROOT"/.venv.old.* 2>/dev/null)" ]]; then
+            rm -rf "$SHIZU_ROOT/.venv" "$SHIZU_ROOT/.installer" "$SHIZU_ROOT/.venv.next"
+            for old in "$SHIZU_ROOT"/.venv.old.*; do [[ -d "$old" ]] && rm -rf "$old"; done
+            ok "Виртуальные среды удалены"
+        else
+            info "Виртуальные среды уже удалены"
+        fi
+
+        # Remove config and data (if exist)
+        if [[ -f "$SHIZU_ROOT/config.ini" || -d "$SHIZU_ROOT/data" || -d "$SHIZU_ROOT/sessions" || -f "$SHIZU_ROOT/backup.key" ]]; then
+            rm -rf "$SHIZU_ROOT/config.ini" "$SHIZU_ROOT/data" "$SHIZU_ROOT/sessions" "$SHIZU_ROOT/backup.key"
+            ok "Конфигурация и данные удалены"
+        else
+            info "Конфигурация уже удалена"
+        fi
+
+        # Remove session files (if exist)
+        if [[ -f "$SHIZU_ROOT/shizu.session" || -f "$SHIZU_ROOT/telethon_sessions.key" || -f "$SHIZU_ROOT/telethon_sessions.sqlite3" ]]; then
+            rm -f "$SHIZU_ROOT/shizu.session" "$SHIZU_ROOT/telethon_sessions.key" "$SHIZU_ROOT/telethon_sessions.sqlite3"
+            ok "Сессии Telegram удалены"
+        else
+            info "Сессии Telegram уже удалены"
+        fi
+
+        # Remove systemd units (if exist)
+        if [[ -f "/etc/systemd/system/$service_name" ]]; then
+            run_sudo rm -f "/etc/systemd/system/$service_name"
+            run_sudo systemctl daemon-reload 2>/dev/null || true
+            ok "Системный systemd сервис удалён"
+        else
+            info "Системный systemd сервис не найден"
+        fi
+        if [[ -f "$HOME/.config/systemd/user/$service_name" ]]; then
+            rm -f "$HOME/.config/systemd/user/$service_name"
+            timeout 5 systemctl --user daemon-reload 2>/dev/null || true
+            ok "Пользовательский systemd сервис удалён"
+        else
+            info "Пользовательский systemd сервис не найден"
+        fi
+
+        # Remove installer (if exist)
+        if [[ -d "$SHIZU_ROOT/.installer" ]]; then
+            rm -rf "$SHIZU_ROOT/.installer"
+            ok "Инсталятор удалён"
+        else
+            info "Инсталятор уже удалён"
+        fi
+
+        # Remove caches (if exist)
+        if find . -type d -name "__pycache__" -print -quit 2>/dev/null | grep -q .; then
+            find . -type d -name "__pycache__" -exec rm -rf {} +
+            rm -rf .cache/ .ruff_cache
+            rm -f shizu.log* shizu.log.* .python pip-log.txt pip-delete-this-directory.txt
+            ok "Кэш удалён"
+        else
+            info "Кэш уже удалён"
+        fi
+
         ok "Всё удалено, остался только исходный код"
         exit 0
     fi

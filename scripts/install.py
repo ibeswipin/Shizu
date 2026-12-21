@@ -66,8 +66,8 @@ def own_unit(service_name: str):
     return DESCRIPTION in text and str(ROOT) in text
 
 
-def service_text(username):
-    if username == "root":
+def service_text(username, allow_root=False):
+    if username == "root" and not allow_root:
         raise ValueError("The hardened userbot service must run as an ordinary user. Use --root to override.")
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\$?", username):
         raise ValueError(f"Unsupported user name for systemd: {username!r}")
@@ -295,7 +295,7 @@ def main():
             user_unit_dir = Path.home() / ".config" / "systemd" / "user"
             user_unit_dir.mkdir(parents=True, exist_ok=True)
             user_unit_path = user_unit_dir / service_name
-            unit_content = service_text(username)
+            unit_content = service_text(username, allow_root=args.root)
             # For user service, we need to adjust paths
             unit_content = unit_content.replace("WantedBy=multi-user.target", "WantedBy=default.target")
             user_unit_path.write_text(unit_content, encoding="utf-8")
@@ -309,7 +309,7 @@ def main():
             # System-level service (requires sudo)
             with tempfile.TemporaryDirectory(prefix="shizu-service-") as folder:
                 unit = Path(folder) / service_name
-                unit.write_text(service_text(username), encoding="utf-8")
+                unit.write_text(service_text(username, allow_root=args.root), encoding="utf-8")
                 run(*privileged, "install", "-m", "644", str(unit), str(UNIT_PATH))
             run(*privileged, "systemctl", "daemon-reload")
             run(*privileged, "systemctl", "enable", "--now", service_name)

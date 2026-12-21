@@ -57,7 +57,6 @@ class ModulesManager:
         self.message_handlers: dict[str, FunctionType] = {}
         self.inline_handlers: dict[str, FunctionType] = {}
         self.callback_handlers: dict[str, FunctionType] = {}
-        self.widget_query_handlers: dict[str, FunctionType] = {}
 
         self._local_modules_path: str = str(CUSTOM_MODULES_PATH)
 
@@ -121,8 +120,6 @@ class ModulesManager:
         for handler in logging.getLogger().handlers:
             if isinstance(handler, logger_.Telegramhandler):
                 handler.bind(self.bot_manager)
-
-        extrapatchs.MessageMagic(types.Message, app)
 
         if utils.is_tl_enabled(app):
             try:

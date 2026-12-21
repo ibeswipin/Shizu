@@ -335,6 +335,20 @@ class DispatcherManager(BaseDispatcherManager):
             return
         await self._handle_watchers(app, message)
 
+        # Bind message.answer for this instance (rich_message / reply_markup support)
+        try:
+            object.__setattr__(
+                message,
+                "answer",
+                lambda response, **kwargs: utils.answer(message, response, **kwargs),
+            )
+        except Exception:
+            setattr(
+                message,
+                "answer",
+                lambda response, **kwargs: utils.answer(message, response, **kwargs),
+            )
+
         prefix, command, args = utils.get_full_command(message)
         if not (command or args):
             return

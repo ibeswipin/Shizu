@@ -116,6 +116,16 @@ class ModuleLoader:
                 ported = True
                 port_engine = result.engine
 
+        # Step 2b: safety scan — block modules with dangerous constructs.
+        safety = transpiler.scan_safety(module_source)
+        if not safety.safe:
+            reasons = "\n".join(safety.reasons[:5])
+            return self._fail(
+                original_source,
+                origin,
+                "Module blocked for safety:\n" + reasons,
+            )
+
         is_telethon = manager._is_telethon_module(module_source)
 
         if is_telethon:

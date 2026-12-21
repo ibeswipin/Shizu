@@ -1,50 +1,75 @@
 __pycache__/
-*.egg-info/
+*.py[cod]
+*$py.class
+
+# C extensions
+*.so
+
+# Distribution / packaging
 build/
 dist/
-venv/
-.venv/
-.installer/
-.module_dependencies/
-.compat_cache/
-/data/
-/shizu/modules/*
-!/shizu/modules/__init__.py
-!/shizu/modules/core/
-/shizu/modules/core/*
-!/shizu/modules/core/*.py
-*release-private*.pem
-compat_report/
+*.egg-info/
+*.egg
 
-config.ini
-db.json
-shizu-*.json
-*.shizu-backup
-backup.key
-shizu.log
+# Virtual environments
+.venv/
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# Cache files
+.cache/
+.cache/
+.ruff_cache
+.python
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Logs
+*.log
+shizu.log*
 shizu.log.*
-downloads
-shizu.session
-shizu.session-journal
-shizu.session-wal
-shizu.session-shm
-shizu-tl.session
-shizu-tl.session-journal
+
+# Session files
+*.session
+*.session-journal
+*.session-wal
+*.session-shm
+shizu.session*
+shizu-tl.session*
+
+# Telethon
 telethon_sessions.sqlite3*
 telethon_sessions.key
 
-.idea
+# IDE / OS
+db.json
+config.ini
+.idea/
+.Storm*
+.vscode/
+*.sublime-project
+*.sublime-workspace
 .DS_Store
+Thumbs.db
 
-/tests/*
-!/tests/test_core_modules.py
-!/tests/test_installer.py
-# /docs
-/scripts/*
+# Misc
+*.bak
+*~
+*.orig
+*_backup
+
+# Specific exclusions (keep existing)
+/ shizu/modules/*
+!/shizu/modules/__init__.py
+!/shizu/modules/core/
+/ shizu/modules/core/*
+!/shizu/modules/core/*.py
+
+# Keep script files tracked
 !/scripts/install.py
 !/scripts/panel_demo.py
 !/scripts/shizu_installer.py
 !/scripts/installer/
-cloudflared-*
-/docs
-assets/branding-*

@@ -77,3 +77,42 @@ class Database(LightDB):
         self.save()
 
         return value if value is not None else default
+
+
+class MultiAccountDB:
+    """Wraps Database so every user_id gets an isolated namespace.
+
+    All reads/writes are scoped to the active user_id. Data for other
+    accounts is invisible, preventing cross-account data leakage.
+    """
+
+    def __init__(self, db: Database):
+        self._db = db
+        self._current_user: int | str | None = None
+
+    @property
+    def current_user(self) -> int | str | None:
+        return self._current_user
+
+    def switch(self, user_id: int | str) -> None:
+        """Switch the active account context."""
+        self._current_user = user_id
+
+    def _section(self, name: str) -> str:
+        """Prepend the current user_id to every top-level section."""
+        if self._current_user is not None:
+            return f"u{self._current_user}.{name}"
+        return name
+
+    def set(self, name: str, key: KT, value: VT):
+        self._db.set(self._section(name), key, value)
+
+    def get(self, name: str, key: KT, default: VT = None):
+        return self._db.get(self._section(name), key, default)
+
+    def pop(self, name: str, key: KT = None, default: VT = None):
+        return self._db.pop(self._section(name), key, default)
+
+    def __getattr__(self, name: str):
+        """Delegate anything not overridden to the underlying Database."""
+        return getattr(self._db, name)

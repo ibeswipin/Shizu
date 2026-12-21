@@ -181,7 +181,30 @@ def choose_version(args: argparse.Namespace, cfg: dict, pythons: dict, uv: str, 
         ensure_python(ver, uv, dry)
         return ver
 
-    # --auto: лучшая доступная версия, от самой высокой к самой низкой (3.14 -> 3.11)
+    # --auto: detect available versions and present a menu if interactive.
+    available = [v for v in reversed(cfg["supported"]) if v in pythons]
+
+    if not args.yes and not args.non_interactive and not dry and available:
+        print("\nAvailable Python versions:")
+        for i, ver in enumerate(available, 1):
+            print(f"  {i}) Python {ver}")
+        print(f"  {len(available) + 1}) Install default ({DEFAULT_PY})")
+        try:
+            choice = input(f"\nSelect Python version [1-{len(available) + 1}]: ").strip()
+            idx = int(choice) - 1
+            if 0 <= idx < len(available):
+                ver = available[idx]
+                log(f"Using Python {ver}")
+                return ver
+            elif idx == len(available):
+                log(f"Installing default Python {DEFAULT_PY}")
+                ensure_python(DEFAULT_PY, uv, dry)
+                return DEFAULT_PY
+        except (ValueError, EOFError, KeyboardInterrupt):
+            pass
+        # Fall through to auto on invalid input
+
+    # --auto: best available version, highest to lowest (3.14 -> 3.11)
     for ver in reversed(cfg["supported"]):
         if ver in pythons:
             log(f"--auto: using installed Python {ver}")

@@ -54,13 +54,17 @@ class MessageMagic:
             Logs an error message if there is an error initializing `MessageMagic`.
         """
         try:
-            self.message.answer = answer
             self.message.app = self.app
             self.message.client = self.app
             self.message.get_args = get_args
             self.message.get_args_raw = get_args_raw
             self.message.get_args_html = get_args_html
             self.message.inline = self.app._inline
+
+            async def _answer(*args, **kwargs):
+                return await answer(self.message, *args, **kwargs)
+
+            self.message.answer = _answer
 
         except Exception as e:
             logging.error(f"Error initializing MessageMagic: {str(e)}")
