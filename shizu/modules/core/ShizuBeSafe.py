@@ -21,18 +21,18 @@ import contextlib
 import difflib
 import functools
 import hashlib
-import io
 import logging
 import os
 import re
 import time
 from urllib.parse import urlparse
 
-from aiogram.types import CallbackQuery, BufferedInputFile
+from aiogram.types import BufferedInputFile, CallbackQuery
 from pyrogram import Client, types
 
-from shizu import loader, utils
+from shizu import loader, transpiler, utils
 from shizu.besafe import BeSafe as BeSafeGuard
+from shizu.health import reporter
 from shizu.remote import RemoteModuleError
 
 URL_RE = re.compile(r"https?://[^\s'\"<>)\]]+")
@@ -162,6 +162,27 @@ class BeSafe(loader.Module):
         ]
         return self.strings("risks").format("\n".join(lines))
 
+    def _caps_text(self, caps) -> str:
+        """What the static review says the module is built to do.
+
+        The runtime governor enforces these per operation; the owner sees them
+        here so the approval is informed rather than ceremonial.
+        """
+        if not caps:
+            return ""
+        from shizu.transpiler import CAPABILITY_LABELS
+
+        lines = ", ".join(
+            f"<code>{utils.escape_html(cap)}</code> ({CAPABILITY_LABELS.get(cap, cap)})"
+            for cap in caps
+        )
+        return (
+            "\n🧩 <b>Capabilities it will be granted at runtime:</b> "
+            f"{lines}\n"
+            "<i>Anything outside this list is denied per operation, and the "
+            "session, the bot token and the login chat are denied to everybody.</i>\n"
+        )
+
     def _get(self, key: str, default):
         return self.db.get(self.name, key, default)
 
@@ -216,6 +237,19 @@ class BeSafe(loader.Module):
         if digest in self._get("denied", {}):
             return "DENIED"
         info = summarize(source)
+        review = transpiler.scan_safety(source)
+        if review.blocked:
+            # Constructs the runtime governor cannot see. The owner is not asked
+            # to approve something that would ship unauditable capability.
+            reason = "; ".join(review.reasons[:3])
+            self._record("denied", digest, info["name"], origin)
+            self._log("deny", digest, info["name"], origin)
+            logging.warning("BeSafe refused %s (%s): %s", info["name"], origin, reason)
+            reporter.problem(
+                f"besafe_blocked_{digest[:12]}",
+                self.strings("blocked_source").format(utils.escape_html(reason)),
+            )
+            return "DENIED"
         if self._trusted(origin):
             self._approve(digest, source, origin, info["name"], "trusted")
             return True
@@ -233,6 +267,7 @@ class BeSafe(loader.Module):
                 "source": source,
                 "origin": origin,
                 "risks": self.risks(source),
+                "caps": sorted(review.capabilities),
                 **info,
             }
             self._save_pending()
@@ -263,7 +298,7 @@ class BeSafe(loader.Module):
             imports=imports,
             requires=self._code_list(item.get("requires", [])) or none,
             hosts=self._code_list(item["hosts"]) or none,
-            risks=self._risk_text(item.get("risks", {})),
+            risks=self._risk_text(item.get("risks", {})) + self._caps_text(item.get("caps")),
             changed=self.strings("changed") if previous else "",
         )
 

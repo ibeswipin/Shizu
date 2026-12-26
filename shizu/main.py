@@ -21,6 +21,7 @@ from pyrogram.methods.utilities.idle import idle
 from shizu import auth, database, loader
 from shizu.besafe import BeSafe
 from shizu.database.frontend import MultiAccountDB
+from shizu.egress import EgressGovernor
 from shizu.ratelimit import ApiLimiter
 from shizu.security import SafeMode
 
@@ -55,6 +56,14 @@ async def main():
         await guard.protect_secrets(app, tapp)
         guard.install()
         guard.attach(app, "invoke", 0)
+
+        # Runtime capability wall for everything that is not core. It is
+        # installed after BeSafe so that provenance is already resolvable, and
+        # before the modules load so no third-party top-level code runs outside
+        # it. Audit hooks cannot be removed afterwards.
+        governor = EgressGovernor(db)
+        governor.install()
+        modules.governor = governor
 
         if tapp is not None:
             guard.attach(tapp, "_call", 1)

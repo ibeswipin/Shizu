@@ -43,7 +43,6 @@ import contextlib
 import functools
 import html
 import inspect
-import json
 import logging
 import re
 import sys
@@ -196,7 +195,9 @@ async def edit(
                     inline_message_id=inline_message_id,
                     caption=text,
                     parse_mode="HTML",
-                    reply_markup=self._generate_markup(reply_markup) if reply_markup else None,
+                    reply_markup=self._generate_markup(reply_markup)
+                    if reply_markup
+                    else None,
                 )
             elif chat_id and message_id:
                 await self.bot.edit_message_caption(
@@ -204,7 +205,9 @@ async def edit(
                     message_id=message_id,
                     caption=text,
                     parse_mode="HTML",
-                    reply_markup=self._generate_markup(reply_markup) if reply_markup else None,
+                    reply_markup=self._generate_markup(reply_markup)
+                    if reply_markup
+                    else None,
                 )
             with contextlib.suppress(Exception):
                 await query.answer()
@@ -299,7 +302,9 @@ class InlineMessage:
             return None
         return self.inline_manager._forms.get(self.unit_id)
 
-    async def edit(self, text: str = "", reply_markup=None, rich_message=None, **kwargs):
+    async def edit(
+        self, text: str = "", reply_markup=None, rich_message=None, **kwargs
+    ):
         """Edit the form message, optionally replacing it with a rich message"""
         allowed = {
             key: kwargs[key]
@@ -323,7 +328,10 @@ class InlineMessage:
 
     async def delete(self) -> bool:
         """Delete the form message from the chat"""
-        if self.inline_manager is None or self.unit_id not in self.inline_manager._forms:
+        if (
+            self.inline_manager is None
+            or self.unit_id not in self.inline_manager._forms
+        ):
             return False
         return await delete(
             self=self.inline_manager, form=self._unit, form_uid=self.unit_id
@@ -346,7 +354,6 @@ class InlineMessage:
     async def answer(self, *args, **kwargs) -> bool:
         """Inline messages have no callback query to answer"""
         return True
-
 
 
 class Events(Item):
@@ -484,17 +491,31 @@ class Events(Item):
     async def _message_handler(self, message: Message) -> Message:
         if utils.is_system_chat(message.chat.id, self._db):
             return message
-        try:
-            object.__setattr__(
-                message, "answer", lambda response, **kwargs: answer(
-                    message, response, **kwargs
-                )
-            )
-        except Exception:
-            # aiogram 3.x/pydantic v2 models are frozen; best-effort attach.
-            setattr(message, "answer", lambda response, **kwargs: answer(
-                message, response, **kwargs
-            ))
+        # v2 exposed the whole helper surface on every Message. The bot side uses
+        # its own `answer` (aiogram send path, not utils.answer's edit-in-place),
+        # but `get_args*` must exist too, otherwise message handlers registered
+        # by modules crash when reached through the bot.
+        bindings = (
+            (
+                "answer",
+                lambda response, **kwargs: answer(
+                    text=response, app=self._app, message=message, **kwargs
+                ),
+            ),
+            ("get_args", lambda: utils.get_args(message)),
+            ("get_args_raw", lambda: utils.get_args_raw(message) or ""),
+            ("get_args_html", lambda: utils.get_args_html(message)),
+            ("app", self._app),
+            ("client", self._app),
+            ("inline", self),
+        )
+        for name, value in bindings:
+            try:
+                object.__setattr__(message, name, value)
+            except Exception:
+                # aiogram 3.x/pydantic v2 models are frozen; best-effort attach.
+                with contextlib.suppress(Exception):
+                    setattr(message, name, value)
 
         await self._start_payload_handler(message)
 
@@ -816,7 +837,9 @@ class Events(Item):
                     InlineQueryResultArticle(
                         id=utils.random_id(),
                         title="Available only to the userbot owner",
-                        input_message_content=InputTextMessageContent(message_text="🚸 <b>Unfortunately, this is only available to the userbot owner</b>"),
+                        input_message_content=InputTextMessageContent(
+                            message_text="🚸 <b>Unfortunately, this is only available to the userbot owner</b>"
+                        ),
                         thumbnail_url="https://cdn-icons-png.flaticon.com/512/7754/7754235.png",
                     )
                 ],
@@ -969,7 +992,11 @@ class Events(Item):
                         InlineQueryResultArticle(
                             id=utils.random_id(),
                             title="Shizu",
-                            input_message_content=InputTextMessageContent(message_text=self._forms[query]["text"], parse_mode="HTML", link_preview_options={"is_disabled": True}),
+                            input_message_content=InputTextMessageContent(
+                                message_text=self._forms[query]["text"],
+                                parse_mode="HTML",
+                                link_preview_options={"is_disabled": True},
+                            ),
                             reply_markup=self._generate_markup(
                                 query, for_inline_query=True
                             ),
@@ -1130,7 +1157,11 @@ class Events(Item):
                     InlineQueryResultArticle(
                         title=item.get("title", "Shizu"),
                         description=item.get("description"),
-                        input_message_content=InputTextMessageContent(message_text=text, parse_mode="HTML", link_preview_options={"is_disabled": True}),
+                        input_message_content=InputTextMessageContent(
+                            message_text=text,
+                            parse_mode="HTML",
+                            link_preview_options={"is_disabled": True},
+                        ),
                         thumbnail_url=item.get("thumb"),
                         **common,
                     )
@@ -1412,7 +1443,11 @@ class Events(Item):
                         (
                             "edit",
                             functools.partial(
-                                edit, self=self, query=query, form=form, form_uid=form_uid
+                                edit,
+                                self=self,
+                                query=query,
+                                form=form,
+                                form_uid=form_uid,
                             ),
                         ),
                         (
@@ -1775,7 +1810,11 @@ class Events(Item):
             soo = None
         anchor = None
         try:
-            if (rich or rich_message) and not msg_id and str(chat_id).startswith("-100"):
+            if (
+                (rich or rich_message)
+                and not msg_id
+                and str(chat_id).startswith("-100")
+            ):
                 anchor = soo or await self._app.send_message(chat_id, "🐙")
             results = await self._inline_results(form_uid)
             q = await self._app.send_inline_bot_result(

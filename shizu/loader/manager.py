@@ -27,7 +27,7 @@ from typing import Any
 from pyrogram import Client, types
 from telethon.tl.functions.channels import JoinChannelRequest
 
-from shizu import bot, database, dispatcher, extrapatchs, health, loader, utils
+from shizu import bot, database, dispatcher, health, loader, utils
 from shizu import logger as logger_
 from shizu.loader.compat import TelethonCompatibility
 from shizu.loader.config import ModuleConfiguration
@@ -81,6 +81,7 @@ class ModulesManager:
         self.raw_modules: dict[str, str] = {}
         self.compiled_modules: dict[str, tuple[str, str | None]] = {}
         self.module_load_errors: dict[tuple[str, str], str] = {}
+        self.module_capabilities: dict[tuple[str, str], frozenset] = {}
         self._join_requests: dict[str, tuple] = {}
 
         self.root_module: Module = None
@@ -175,6 +176,21 @@ class ModulesManager:
 
     def get_load_error(self, source: str, origin: str = "<string>") -> str:
         return self.module_load_errors.get(ModuleLoader.error_key(source, origin), "")
+
+    def record_capabilities(self, source: str, origin: str, report) -> None:
+        """Remember the static capability review for one source.
+
+        The BeSafe card is built before the source is transpiled, so the owner
+        sees the capabilities of the exact bytes being approved, keyed the same
+        way as the load errors.
+        """
+        key = ModuleLoader.error_key(source, origin)
+        self.module_capabilities[key] = getattr(report, "capabilities", frozenset())
+        if len(self.module_capabilities) > 64:
+            self.module_capabilities.pop(next(iter(self.module_capabilities)))
+
+    def capabilities_of(self, source: str, origin: str = "<string>") -> frozenset:
+        return self.module_capabilities.get(ModuleLoader.error_key(source, origin), frozenset())
 
     def save_local_module(self, name: str, source: str) -> str:
         path = str(save_module(self._local_modules_path, name, source))

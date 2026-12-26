@@ -353,6 +353,11 @@ ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 RestrictNamespaces=yes
 LockPersonality=yes
+RestrictRealtime=yes
+DevicePolicy=strict
+KeyringMode=private
+SystemCallFilter=@system-service @network-io @io-event @resources @basic-io @file-system
+SystemCallErrorNumber=EPERM
 ReadOnlyPaths={readonly}
 ReadOnlyPaths="{ROOT / '.installer'}"
 ReadWritePaths="{ROOT / '.git'}" "{ROOT / 'shizu' / 'modules'}"
@@ -365,6 +370,56 @@ WantedBy=multi-user.target
 
 def systemd_available() -> bool:
     return shutil.which("systemctl") is not None and os.path.exists("/etc/systemd/system")
+
+
+TERMINAL_SANDBOX_USER = "shizu-term"
+
+
+def ensure_terminal_sandbox(privileged: list[str], bot_user: str, dry: bool) -> None:
+    """Create the unprivileged user the terminal commands run as.
+
+    The bot's session, db.json and config.ini are 0600 owned by the service user,
+    so a command running as shizu-term cannot read them. The sudoers drop-in lets
+    only the bot user escalate to shizu-term, never the reverse. Without it the
+    terminal falls back to a systemd scope, which shares the bot's uid and relies
+    entirely on the whitelist and the egress governor.
+    """
+    if not privileged or bot_user == "root":
+        return
+    if dry:
+        log(f"(dry-run) would create {TERMINAL_SANDBOX_USER} and its sudoers drop-in")
+        return
+    try:
+        pwd.getpwnam(TERMINAL_SANDBOX_USER)
+    except KeyError:
+        run(
+            privileged
+            + [
+                "useradd",
+                "--system",
+                "--no-create-home",
+                "--shell",
+                "/usr/sbin/nologin",
+                "--home",
+                "/nonexistent",
+                TERMINAL_SANDBOX_USER,
+            ],
+            check=False,
+        )
+    drop_in = Path("/etc/sudoers.d") / f"{TERMINAL_SANDBOX_USER}-{bot_user}"
+    rule = (
+        f"# Shizu terminal sandbox: {bot_user} may run commands as {TERMINAL_SANDBOX_USER}.\n"
+        f"# The terminal module validates every command against a whitelist first.\n"
+        f"{bot_user} ALL=({TERMINAL_SANDBOX_USER}) NOPASSWD: ALL\n"
+    )
+    with tempfile.NamedTemporaryFile("w", suffix=".sudoers", delete=False) as handle:
+        handle.write(rule)
+        staged = Path(handle.name)
+    try:
+        run(privileged + ["install", "-m", "440", str(staged), str(drop_in)], check=False)
+        run(privileged + ["visudo", "-c", "-f", str(drop_in)], check=False)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def install_systemd(user: str, group: str, dry: bool, privileged: list[str]) -> None:
@@ -391,6 +446,7 @@ def install_systemd(user: str, group: str, dry: bool, privileged: list[str]) -> 
         return
     if shutil.which("systemctl"):
         run(["sudo", "systemctl", "daemon-reload"], check=False) if os.geteuid() != 0 else run(["systemctl", "daemon-reload"], check=False)
+    ensure_terminal_sandbox(privileged, user, dry)
     log(f"systemd unit file {unit_name} written (enabled/started by stage 2 login)")
 
 

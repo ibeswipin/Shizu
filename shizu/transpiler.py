@@ -84,85 +84,211 @@ _TL_MODULE_MAP = {
 # Userbot framework imports that collapse into ``shizu``.
 _FRAMEWORK_MODULES = frozenset({"heroku", "hikka"})
 
-# Dangerous constructs that third-party modules must not use.
-# When detected, the module is flagged for safe-mode isolation or blocking.
-_DANGEROUS_IMPORTS = frozenset(
+# ---------------------------------------------------------------------------
+# Static review, not enforcement.
+#
+# The blocklists below used to be the security boundary, and every one of their
+# bypasses was verified live: ``importlib.import_module("os")``,
+# ``sys.modules["os"].system(...)``, ``pathlib.Path(p).read_bytes()``,
+# ``asyncio.create_subprocess_shell(...)``, ``().__getattribute__("__cla"+"ss__")``
+# and a cached ``import ctypes`` (the ``import`` audit event never fires for an
+# already-loaded module) all returned ``safe=True``. Names cannot be a wall in a
+# language where attribute access is computed at runtime.
+#
+# So the real wall is ``shizu.egress.EgressGovernor``: PEP 578 audit hooks that
+# decide per operation, per originating module. This scanner keeps the job it can
+# actually do — telling the owner, on the BeSafe approval card, what a module is
+# built to do, and hard-blocking the handful of constructs that would break the
+# governor's own provenance (frame introspection, builtins replacement, ctypes,
+# process forks). Those cannot be audited at all.
+# ---------------------------------------------------------------------------
+
+# Breaks provenance or reaches memory the audit hooks never see. Load is refused.
+_HARD_IMPORTS = frozenset(
     {
-        "os",
-        "subprocess",
-        "shutil",
-        "socket",
         "ctypes",
         "multiprocessing",
-        "threading",
-        "builtins",
+        "resource",
+        "code",
+        "codeop",
+        "sitecustomize",
+        "usercustomize",
     }
 )
-_DANGEROUS_CALLS = frozenset(
+_HARD_ATTRS = frozenset(
     {
-        "eval",
-        "exec",
-        "compile",
-        "__import__",
-        "getattr",
-        "setattr",
-        "delattr",
-        "open",
-        "input",
+        "f_globals",
+        "f_locals",
+        "f_back",
+        "_getframe",
+        "settrace",
+        "setprofile",
+        "monitoring",
+        "get_referrers",
+        "get_objects",
+        "__builtins__",
+    }
+)
+_HARD_CALLS = frozenset(
+    {
+        "_getframe",
+        "settrace",
+        "setprofile",
+        "get_referrers",
+        "get_objects",
         "breakpoint",
     }
 )
-_DANGEROUS_ATTRS = frozenset(
-    {
-        "__class__",
-        "__bases__",
-        "__subclasses__",
-        "__globals__",
-        "__builtins__",
-        "__import__",
-        "__code__",
-        "__closure__",
-        "__dict__",
-        "__module__",
-        "__name__",
-        "__qualname__",
-    }
-)
+
+# Reported to the owner as the capability the module wants. Enforced at runtime.
+_RISK_IMPORTS = {
+    "os": "fs",
+    "shutil": "fs",
+    "pathlib": "fs",
+    "io": "fs",
+    "tempfile": "fs",
+    "glob": "fs",
+    "fnmatch": "fs",
+    "sqlite3": "fs",
+    "pickle": "dyn",
+    "marshal": "dyn",
+    "importlib": "dyn",
+    "inspect": "dyn",
+    "threading": "dyn",
+    "builtins": "dyn",
+    "socket": "net",
+    "ssl": "net",
+    "http": "net",
+    "httpx": "net",
+    "aiohttp": "net",
+    "requests": "net",
+    "urllib": "net",
+    "urllib3": "net",
+    "websockets": "net",
+    "ftplib": "net",
+    "smtplib": "net",
+    "imaplib": "net",
+    "telnetlib": "net",
+    "subprocess": "proc",
+    "pty": "proc",
+    "signal": "proc",
+    "fcntl": "proc",
+    "termios": "proc",
+}
+_RISK_CALLS = {
+    "open": "fs",
+    "read": "fs",
+    "write": "fs",
+    "glob": "fs",
+    "system": "proc",
+    "popen": "proc",
+    "Popen": "proc",
+    "run": "proc",
+    "check_call": "proc",
+    "check_output": "proc",
+    "create_subprocess_shell": "proc",
+    "create_subprocess_exec": "proc",
+    "exec": "dyn",
+    "eval": "dyn",
+    "compile": "dyn",
+    "__import__": "dyn",
+    "getattr": "dyn",
+    "setattr": "dyn",
+    "delattr": "dyn",
+    "urlopen": "net",
+    "Request": "net",
+    "connect": "net",
+}
+_RISK_ATTRS = {
+    "__class__": "dyn",
+    "__bases__": "dyn",
+    "__subclasses__": "dyn",
+    "__globals__": "dyn",
+    "__code__": "dyn",
+    "__closure__": "dyn",
+    "__getattribute__": "dyn",
+    "environ": "fs",
+    "modules": "dyn",
+    "auth_key": "session",
+    "session_string": "session",
+    "export_session_string": "session",
+    "storage": "session",
+    "get_file": "fs",
+    "invoke": "session",
+}
+
+CAPABILITY_LABELS = {
+    "fs": "reads and writes files",
+    "net": "opens network connections",
+    "proc": "starts processes",
+    "dyn": "builds or runs code at runtime",
+    "session": "reaches the account session",
+}
 
 
 @dataclass
 class SafetyReport:
-    """Result of scanning module source for dangerous constructs."""
+    """Static review of a module source.
+
+    ``blocked`` means the source uses a construct the runtime governor cannot
+    see, so the module is refused outright. ``risks`` lists what the module is
+    built to do; those are *allowed or denied per operation* by
+    ``shizu.egress.EgressGovernor`` once the owner approves the card.
+    """
 
     safe: bool
     blocked: bool
     reasons: list[str]
+    risks: list[str]
+    capabilities: frozenset
+
+    @property
+    def summary(self) -> str:
+        if not self.capabilities:
+            return "no special capabilities"
+        return ", ".join(
+            CAPABILITY_LABELS.get(cap, cap) for cap in sorted(self.capabilities)
+        )
 
 
 class SafetyScanner(ast.NodeVisitor):
-    """Walks the AST and flags dangerous constructs."""
+    """Separates unauditable constructs from capabilities worth reviewing."""
 
     def __init__(self) -> None:
         self.reasons: list[str] = []
+        self.risks: list[str] = []
+        self.capabilities: set[str] = set()
         self.blocked = False
 
-    def _add(self, node, message: str) -> None:
-        lineno = getattr(node, "lineno", 0)
-        self.reasons.append(f"line {lineno}: {message}")
+    def _line(self, node) -> int:
+        return getattr(node, "lineno", 0)
+
+    def _block(self, node, message: str) -> None:
+        self.reasons.append(f"line {self._line(node)}: {message}")
         self.blocked = True
+
+    def _risk(self, node, message: str, cap: str) -> None:
+        self.risks.append(f"line {self._line(node)}: {message}")
+        self.capabilities.add(cap)
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
             root = alias.name.split(".")[0]
-            if root in _DANGEROUS_IMPORTS:
-                self._add(node, f"importing {alias.name} is not allowed")
+            if root in _HARD_IMPORTS:
+                self._block(node, f"importing {alias.name} cannot be audited at runtime")
+            elif root in _RISK_IMPORTS:
+                self._risk(node, f"imports {alias.name}", _RISK_IMPORTS[root])
         self.generic_visit(node)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if node.module:
             root = node.module.split(".")[0]
-            if root in _DANGEROUS_IMPORTS:
-                self._add(node, f"from {node.module} import ... is not allowed")
+            if root in _HARD_IMPORTS:
+                self._block(
+                    node, f"from {node.module} import ... cannot be audited at runtime"
+                )
+            elif root in _RISK_IMPORTS:
+                self._risk(node, f"from {node.module} import ...", _RISK_IMPORTS[root])
         self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call) -> None:
@@ -172,32 +298,39 @@ class SafetyScanner(ast.NodeVisitor):
             name = func.id
         elif isinstance(func, ast.Attribute):
             name = func.attr
-        if name in _DANGEROUS_CALLS:
-            self._add(node, f"calling {name}() is not allowed")
+        if name in _HARD_CALLS:
+            self._block(node, f"{name}() cannot be audited at runtime")
+        elif name in _RISK_CALLS:
+            self._risk(node, f"calls {name}()", _RISK_CALLS[name])
         self.generic_visit(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if node.attr in _DANGEROUS_ATTRS:
-            self._add(node, f"accessing {node.attr} is not allowed")
+        if node.attr in _HARD_ATTRS:
+            self._block(node, f"accessing {node.attr} cannot be audited at runtime")
+        elif node.attr in _RISK_ATTRS:
+            self._risk(node, f"accesses {node.attr}", _RISK_ATTRS[node.attr])
         self.generic_visit(node)
 
 
 def scan_safety(source: str) -> SafetyReport:
-    """Scan module source for dangerous constructs.
+    """Review a module source.
 
-    Returns a SafetyReport with ``safe=False`` when dangerous code is found.
-    ``blocked=True`` means the module must not be loaded at all.
+    Returns a :class:`SafetyReport`. ``blocked=True`` means the module must not
+    be loaded because it uses a construct the runtime governor cannot see.
+    ``risks`` is the capability summary shown on the BeSafe card.
     """
     try:
         tree = ast.parse(source)
     except SyntaxError:
-        return SafetyReport(safe=True, blocked=False, reasons=[])
+        return SafetyReport(True, False, [], [], frozenset())
     scanner = SafetyScanner()
     scanner.visit(tree)
     return SafetyReport(
         safe=not scanner.blocked,
         blocked=scanner.blocked,
         reasons=scanner.reasons,
+        risks=scanner.risks,
+        capabilities=frozenset(scanner.capabilities),
     )
 
 

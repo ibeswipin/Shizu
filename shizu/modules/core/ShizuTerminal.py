@@ -12,7 +12,21 @@
 
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 # meta banner: https://github.com/ibeswipin/Shizu/raw/refs/heads/beta/assets/banners/ShizuTerminal.png
+
+"""Whitelisted terminal with OS isolation.
+
+The command never reaches a shell unless the owner turns ``INSECURE_SHELL`` on.
+``shizu.termpolicy`` parses the line into argv, judges it against a whitelist,
+path-checks every argument against the account session and the bot's own
+checkout, and only then is the binary executed — as an unprivileged user in a
+throwaway directory when the OS allows it.
+
+Confirmation is a real await, not a stored command: the original invocation
+blocks until the owner answers ``.yes`` or ``.no``, so a pending confirmation
+cannot be replayed by a second caller and cannot survive into a later run.
+"""
 
 import asyncio
 import contextlib
@@ -31,7 +45,8 @@ import time
 from aiohttp import WSMsgType, web
 from pyrogram import Client, types
 
-from shizu import loader, utils
+from shizu import loader, termpolicy, utils
+from shizu.security import PrivateFiles, SecretRedactor
 from shizu.web.core import TunnelManager
 
 ANSI = re.compile(r"\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07]*\x07|[()][0-9A-Za-z]|[=>])")
@@ -39,6 +54,10 @@ CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 WEB_IDLE = 15 * 60
 WEB_MAX_FAILS = 5
+CONFIRM_TTL = 60
+OUTPUT_CAP = 65536
+RENDER_CAP = 3500
+SH = "/bin/sh"
 
 
 def web_page(name: str) -> str:
@@ -54,21 +73,53 @@ def clean(raw: str) -> str:
     return CONTROL.sub("", text)
 
 
-async def spawn_pty(cmd: str, term: str = "dumb"):
-    """Runs cmd in a pseudo-terminal, returns (process, pty master fd)"""
+def _detach_controlling_terminal() -> None:
+    with contextlib.suppress(OSError):
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+
+async def spawn(argv, *, wrapper=(), env=None, cwd: str = "", term: str = "dumb", shell: str = ""):
+    """Runs the judged command in a pseudo-terminal, returns (process, master fd)
+
+    ``argv`` is exactly what the policy approved and is executed with ``exec``, so
+    nothing re-interprets it. ``shell`` is only for the insecure path and for the
+    interactive web shell, where a real shell is the point; it is then handed to
+    ``/bin/sh -c`` as a single argument, still inside the sandbox wrapper.
+    """
     master, slave = pty.openpty()
-    process = await asyncio.create_subprocess_shell(
-        cmd,
+    base_env = dict(env or termpolicy.minimal_env(cwd))
+    base_env["TERM"] = term
+    inner = [SH, "-c", shell] if shell else [str(item) for item in argv]
+    process = await asyncio.create_subprocess_exec(
+        *[str(item) for item in wrapper],
+        *inner,
         stdin=slave,
         stdout=slave,
         stderr=slave,
-        cwd=utils.get_base_dir(),
-        env={**os.environ, "TERM": term},
+        cwd=cwd or None,
+        env=base_env,
         start_new_session=True,
-        preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
+        preexec_fn=_detach_controlling_terminal,
     )
     os.close(slave)
     return process, master
+
+
+def _terminal_gate(client, message) -> bool:
+    """Owner-only unless the owner opened the terminal to the permission system"""
+    db = getattr(loader, "_db", None)
+    if db is None:
+        return True
+    if not db.get("shizu.terminal", "enabled", True):
+        return False
+    user = getattr(message, "from_user", None) or getattr(message, "sender_chat", None)
+    if getattr(message, "outgoing", False) or getattr(user, "is_self", False):
+        return True
+    if not db.get("shizu.terminal", "owner_only", True):
+        return True
+    me = db.get("shizu.me", "me", None)
+    owners = {me, *(db.get("shizu.me", "owners", []) or [])} - {None}
+    return getattr(user, "id", None) in owners
 
 
 @loader.module(name="ShizuTerminal", author="shizu")
@@ -80,157 +131,170 @@ class TerminalMod(loader.Module):
         "wait": "⏳ Executing...",
         "running": "⏳ Running...",
         "done": "✅ Done (exit code {})",
-        "confirm_title": "🛡 <b>Confirm dangerous command</b>",
-        "confirm_prompt": "Execute: <code>{}</code>\n\nReply with <code>/yes</code> to confirm or <code>/no</code> to cancel.",
+        "denied": "🛡 <b>Refused by the terminal policy</b>\n<code>{}</code>",
+        "policy_head": "🛡 <b>Command:</b> <code>{}</code>",
+        "confirm_title": "🛡 <b>Confirm a mutating command</b>",
+        "confirm_prompt": "This command writes to the filesystem:\n<code>{}</code>\n\nReply <code>{}</code> to run it or <code>{}</code> to cancel. It expires in {}s.",
         "confirm_expired": "⏰ Confirmation expired. Command cancelled.",
         "confirm_denied": "❌ Command cancelled.",
         "confirm_executed": "✅ Confirmed. Executing...",
-        "no_pending": "❌ No pending confirmation.",
+        "no_pending": "❌ Nothing was asked of you.",
+        "already_pending": "⏳ A confirmation is already pending. Answer it first.",
+        "timeout": "⏱ Killed after {}s.",
+        "sandbox": "🔒 Sandbox: {}",
+        "insecure_on": "⚠️ Insecure shell is ON: the line runs in a real shell, so the whitelist does not apply.",
+        "web_not_running": "❌ Web terminal is not running",
+        "web_disabled": "🛡 The web terminal is disabled. Set <code>ALLOW_WEBTERM</code> to expose an interactive login shell through a tunnel.",
     }
 
     def __init__(self):
+        self.config = loader.ModuleConfig(
+            loader.ConfigValue(
+                "SANDBOX_USER",
+                "shizu-term",
+                lambda m: "Run commands as this unprivileged OS user. The installer "
+                "creates shizu-term and a sudoers rule for it; it cannot read the "
+                "bot's session, db.json or config.ini. Empty means use a systemd scope.",
+                label=lambda m: "Sandbox user",
+            ),
+            loader.ConfigValue(
+                "TIMEOUT",
+                60,
+                lambda m: "Kill the command after this many seconds",
+                label=lambda m: "Timeout, s",
+            ),
+            loader.ConfigValue(
+                "ALLOW_EXTRA",
+                [],
+                lambda m: "Binaries the whitelist does not know but you trust, by name",
+                label=lambda m: "Extra binaries",
+            ),
+            loader.ConfigValue(
+                "ALLOW_INTERPRETERS",
+                False,
+                lambda m: "Let python/node/perl and friends run. They turn one allowed "
+                "argv into arbitrary code, so this is the owner's judgement call.",
+                label=lambda m: "Allow interpreters",
+            ),
+            loader.ConfigValue(
+                "ALLOW_DOWNLOADERS",
+                False,
+                lambda m: "Let curl/wget run. They upload and download arbitrary data.",
+                label=lambda m: "Allow downloaders",
+            ),
+            loader.ConfigValue(
+                "INSECURE_SHELL",
+                False,
+                lambda m: "Run the raw line in a real shell instead of the argv "
+                "whitelist. Every bypass of the policy becomes possible. Off by default.",
+                label=lambda m: "Insecure shell",
+            ),
+            loader.ConfigValue(
+                "ALLOW_WEBTERM",
+                False,
+                lambda m: "Permit .webterm, which exposes an interactive login shell "
+                "through a tunnel. Off by default.",
+                label=lambda m: "Allow webterm",
+            ),
+            loader.ConfigValue(
+                "OWNER_ONLY",
+                True,
+                lambda m: "Only the owner may use the terminal. Off hands the terminal "
+                "to anyone the permission system grants.",
+                label=lambda m: "Owner only",
+            ),
+        )
         self._procs = {}
         self._web = None
-        self._pending_confirmations: dict[int, tuple[str, int, int]] = {}
+        self._pending: dict[str, tuple[str, asyncio.Event]] = {}
+        self._decisions: dict[str, str] = {}
 
-    DANGEROUS_CMDS = frozenset(
-        {
-            "rm",
-            "mkfs",
-            "dd",
-            "shutdown",
-            "reboot",
-            "poweroff",
-            "init",
-            "systemctl",
-            "service",
-            "docker",
-            "kubectl",
-        }
-    )
+    # ------------------------------------------------------------------ helpers
 
-    def _is_dangerous(self, cmd: str) -> bool:
-        first = cmd.strip().split()[0] if cmd.strip() else ""
-        return first in self.DANGEROUS_CMDS
+    @property
+    def workdir(self) -> str:
+        # data/ lives at the repository root, not inside the shizu package.
+        path = os.path.join(os.path.dirname(utils.get_base_dir()), "data", "terminal")
+        PrivateFiles.directory(path)
+        return path
 
-    def _confirm_key(self, chat_id: int, user_id: int) -> int:
-        return chat_id * 100000 + user_id
+    @staticmethod
+    def _confirm_key(message) -> str:
+        user = getattr(message, "from_user", None) or getattr(message, "sender_chat", None)
+        chat = getattr(message, "chat_id", None) or getattr(
+            getattr(message, "chat", None), "id", None
+        )
+        return f"{chat}:{getattr(user, 'id', None)}"
 
-    async def _ask_confirmation(
-        self, app: Client, message: types.Message, cmd: str
-    ) -> bool:
-        """Ask owner to confirm a dangerous command. Returns True if confirmed."""
-        sender = message.from_user.id if message.from_user else None
-        chat_id = message.chat.id
-        key = self._confirm_key(chat_id, sender)
+    def _extras(self) -> tuple:
+        raw = self.config.get("ALLOW_EXTRA") or []
+        if isinstance(raw, str):
+            return tuple(part for part in re.split(r"[\s,]+", raw) if part)
+        return tuple(str(item) for item in raw if str(item).strip())
 
-        self._pending_confirmations[key] = (cmd, chat_id, message.id)
-
-        confirm_msg = await message.answer(
-            self.strings("confirm_title")
-            + "\n\n"
-            + self.strings("confirm_prompt").format(cmd),
+    def _judge(self, command: str):
+        return termpolicy.check(
+            command,
+            allow_extra=self._extras(),
+            allow_interpreters=bool(self.config.get("ALLOW_INTERPRETERS")),
+            allow_downloaders=bool(self.config.get("ALLOW_DOWNLOADERS")),
+            project=utils.get_base_dir(),
         )
 
-        # Auto-expire after 60 seconds
-        async def expire():
-            await asyncio.sleep(60)
-            if key in self._pending_confirmations:
-                self._pending_confirmations.pop(key, None)
-                with contextlib.suppress(Exception):
-                    await confirm_msg.edit(
-                        self.strings("confirm_expired")
-                    )
+    def _wrapper(self):
+        return termpolicy.sandbox_prefix(
+            user=str(self.config.get("SANDBOX_USER") or ""),
+            workdir=self.workdir,
+        )
 
-        asyncio.create_task(expire())
-        return False  # Wait for user reply
+    def _render(self, command: str, output: bytearray, code, note: str = "") -> str:
+        out = utils.escape_html(
+            clean(SecretRedactor.text(output.decode(errors="replace")).strip())[
+                -RENDER_CAP:
+            ]
+        )
+        status = self.strings("running") if code is None else self.strings("done").format(code)
+        head = self.strings("policy_head").format(utils.escape_html(command.strip()))
+        tail = f"\n{self.strings('sandbox').format(note)}" if note else ""
+        return (
+            f"{head}\n💾 <b>Output:</b>\n"
+            f"<pre language='shell'>{out or '...'}</pre>\n{status}{tail}"
+        )
 
-    @loader.command(aliases=["yes"])
-    async def confirm_yes(self, app: Client, message: types.Message):
-        """Confirm a pending dangerous command."""
-        sender = message.from_user.id if message.from_user else None
-        chat_id = message.chat.id
-        key = self._confirm_key(chat_id, sender)
-
-        pending = self._pending_confirmations.pop(key, None)
-        if not pending:
-            return await message.answer(self.strings("no_pending"))
-
-        cmd, _, orig_msg_id = pending
-        await message.answer(self.strings("confirm_executed"))
-
-        # Re-send the terminal command with confirmation bypass
-        fake_message = message
-        # Execute directly without asking again
-        process, master = await spawn_pty(cmd, "dumb")
-        output = bytearray()
-        loop = asyncio.get_running_loop()
-
-        def on_read():
-            try:
-                data = os.read(master, 4096)
-            except OSError:
-                data = b""
-
-            if not data:
-                return loop.remove_reader(master)
-
-            output.extend(data)
-            del output[:-65536]
-
-        loop.add_reader(master, on_read)
-        new_msg = await message.answer(self.strings("wait"))
-        key2 = (new_msg.chat.id, new_msg.id)
-        self._procs[key2] = (master, sender)
-
-        wait = asyncio.create_task(process.wait())
-        shown = None
+    async def _confirm(self, message, command: str) -> bool:
+        key = self._confirm_key(message)
+        if key in self._pending:
+            await message.answer(self.strings("already_pending"))
+            return False
+        event = asyncio.Event()
+        self._pending[key] = (command, event)
+        prefix = self.get_prefix()
         try:
-            while True:
-                done, _ = await asyncio.wait({wait}, timeout=3)
-                if done:
-                    await asyncio.sleep(0.3)
-
-                text = self._render(cmd, output, process.returncode if done else None)
-                if text != shown:
-                    with contextlib.suppress(Exception):
-                        await new_msg.answer(text)
-                    shown = text
-
-                if done:
-                    break
+            await message.answer(
+                self.strings("confirm_title")
+                + "\n\n"
+                + self.strings("confirm_prompt").format(
+                    utils.escape_html(command),
+                    f"{prefix}yes",
+                    f"{prefix}no",
+                    CONFIRM_TTL,
+                )
+            )
+            try:
+                await asyncio.wait_for(event.wait(), CONFIRM_TTL)
+            except TimeoutError:
+                self._decisions.pop(key, None)
+                await message.answer(self.strings("confirm_expired"))
+                return False
+            if self._decisions.pop(key, "no") != "yes":
+                await message.answer(self.strings("confirm_denied"))
+                return False
+            return True
         finally:
-            self._procs.pop(key2, None)
-            loop.remove_reader(master)
-            os.close(master)
+            self._pending.pop(key, None)
 
-    @loader.command(aliases=["no"])
-    async def confirm_no(self, app: Client, message: types.Message):
-        """Cancel a pending dangerous command."""
-        sender = message.from_user.id if message.from_user else None
-        chat_id = message.chat.id
-        key = self._confirm_key(chat_id, sender)
-
-        if self._pending_confirmations.pop(key, None):
-            return await message.answer(self.strings("confirm_denied"))
-        return await message.answer(self.strings("no_pending"))
-
-    @loader.command(aliases=["t"])
-    async def terminal(self, app: Client, message: types.Message):
-        args = message.get_args_raw()
-
-        if not args:
-            return await message.answer(self.strings("no_args"))
-
-        if self._is_dangerous(args):
-            confirmed = await self._ask_confirmation(app, message, args)
-            if not confirmed:
-                return
-
-        sender = message.from_user.id if message.from_user else None
-        message = await message.answer(self.strings("wait"))
-
-        process, master = await spawn_pty(args, "dumb")
+    async def _stream(self, message, command: str, process, master, timeout: int):
+        """Edits one message until the process ends or the timeout bites"""
         output = bytearray()
         loop = asyncio.get_running_loop()
 
@@ -239,49 +303,140 @@ class TerminalMod(loader.Module):
                 data = os.read(master, 4096)
             except OSError:
                 data = b""
-
             if not data:
-                return loop.remove_reader(master)
-
+                loop.remove_reader(master)
+                return
             output.extend(data)
-            del output[:-65536]
+            del output[:-OUTPUT_CAP]
 
         loop.add_reader(master, on_read)
+        sender = getattr(message.from_user, "id", None) if message.from_user else None
         key = (message.chat.id, message.id)
         self._procs[key] = (master, sender)
 
         wait = asyncio.create_task(process.wait())
         shown = None
+        deadline = time.monotonic() + timeout
         try:
             while True:
-                done, _ = await asyncio.wait({wait}, timeout=3)
-                if done:
-                    await asyncio.sleep(0.3)
-
-                text = self._render(args, output, process.returncode if done else None)
-                if text != shown:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
                     with contextlib.suppress(Exception):
-                        await message.answer(text)
+                        await wait
+                    output.extend(self.strings("timeout").format(timeout).encode())
+                    break
+                done, _ = await asyncio.wait({wait}, timeout=min(3.0, remaining))
+                if done:
+                    await asyncio.sleep(0.2)
+                text = self._render(
+                    command, output, process.returncode if done else None
+                )
+                if text != shown:
+                    await message.answer(text)
                     shown = text
-
                 if done:
                     break
         finally:
             self._procs.pop(key, None)
-            loop.remove_reader(master)
-            os.close(master)
+            with contextlib.suppress(ValueError):
+                loop.remove_reader(master)
+            with contextlib.suppress(OSError):
+                os.close(master)
+        return output, process.returncode
 
-    def _render(self, cmd: str, output: bytearray, code) -> str:
-        out = utils.escape_html(clean(output.decode(errors="replace")).strip()[-3500:])
-        status = (
-            self.strings("running")
-            if code is None
-            else self.strings("done").format(code)
+    # ----------------------------------------------------------------- commands
+
+    @loader.command(aliases=["t"])
+    @loader.on(_terminal_gate)
+    async def terminal(self, app: Client, message: types.Message):
+        """<command> — run a whitelisted command in the sandbox"""
+        command = (message.get_args_raw() or "").strip()
+        if not command:
+            return await message.answer(self.strings("no_args"))
+
+        insecure = bool(self.config.get("INSECURE_SHELL"))
+        wrapper, sandbox_note = self._wrapper()
+        argv = ()
+
+        if insecure:
+            sandbox_note = f"{self.strings('insecure_on')} ({sandbox_note})"
+        else:
+            verdict = self._judge(command)
+            if not verdict.ok:
+                return await message.answer(
+                    self.strings("denied").format(utils.escape_html(verdict.reason))
+                )
+            if verdict.warnings:
+                sandbox_note = f"{' '.join(verdict.warnings)} — {sandbox_note}"
+            if verdict.needs_confirm and not await self._confirm(message, command):
+                return
+            argv = verdict.argv
+
+        message = await message.answer(self.strings("wait"))
+
+        process, master = await spawn(
+            argv,
+            wrapper=wrapper,
+            cwd=self.workdir,
+            shell=command if insecure else "",
         )
-        return (
-            f"⌨️ <b>Command:</b> <pre language='shell'>{utils.escape_html(cmd.strip())}</pre>\n"
-            f"💾 <b>Output:</b>\n<pre language='shell'>{out or '...'}</pre>\n"
-            f"{status}"
+        timeout = int(self.config.get("TIMEOUT") or 60)
+        output, code = await self._stream(message, command, process, master, timeout)
+        text = self._render(command, output, code if code is not None else -9, sandbox_note)
+        with contextlib.suppress(Exception):
+            await message.answer(text)
+
+    @loader.command(aliases=["yes"])
+    @loader.on(_terminal_gate)
+    async def confirm_yes(self, app: Client, message: types.Message):
+        """Confirm the mutating command you were asked about"""
+        key = self._confirm_key(message)
+        if key not in self._pending:
+            return await message.answer(self.strings("no_pending"))
+        self._decisions[key] = "yes"
+        self._pending[key][1].set()
+        return await message.answer(self.strings("confirm_executed"))
+
+    @loader.command(aliases=["no"])
+    @loader.on(_terminal_gate)
+    async def confirm_no(self, app: Client, message: types.Message):
+        """Cancel the mutating command you were asked about"""
+        key = self._confirm_key(message)
+        if key not in self._pending:
+            return await message.answer(self.strings("no_pending"))
+        self._decisions[key] = "no"
+        self._pending[key][1].set()
+        return await message.answer(self.strings("confirm_denied"))
+
+    @loader.command()
+    @loader.on(_terminal_gate)
+    async def tpolicy(self, app: Client, message: types.Message):
+        """[<command>] — show the sandbox, or why a command is allowed or refused"""
+        command = (message.get_args_raw() or "").strip()
+        wrapper, note = self._wrapper()
+        if not command:
+            return await message.answer(
+                "🔒 <b>Sandbox:</b> <code>"
+                + utils.escape_html(note)
+                + "</code>\n<b>Wrapper:</b> <pre language='shell'>"
+                + utils.escape_html(" ".join(str(item) for item in wrapper) or "(none)")
+                + f"</pre>\n<b>Workdir:</b> <code>{utils.escape_html(self.workdir)}</code>"
+                + f"\n<b>Timeout:</b> {self.config.get('TIMEOUT')}s"
+                + f"\n<b>Owner only:</b> {self.config.get('OWNER_ONLY')}"
+                + f"\n<b>Insecure shell:</b> {self.config.get('INSECURE_SHELL')}"
+                + f"\n<b>Extra binaries:</b> <code>{utils.escape_html(', '.join(self._extras()) or '(none)')}</code>"
+            )
+        verdict = self._judge(command)
+        if verdict.ok:
+            return await message.answer(
+                f"✅ <b>Allowed</b> ({verdict.tier}"
+                f"{', needs confirmation' if verdict.needs_confirm else ''})\n"
+                f"<pre language='shell'>{utils.escape_html(repr(list(verdict.argv)))}</pre>"
+            )
+        return await message.answer(
+            self.strings("denied").format(utils.escape_html(verdict.reason))
         )
 
     @loader.watcher(only_messages=True, no_commands=True)
@@ -300,15 +455,20 @@ class TerminalMod(loader.Module):
         with contextlib.suppress(Exception):
             await message.delete()
 
+    # ------------------------------------------------------------------ webterm
+
     @loader.command()
+    @loader.on(_terminal_gate)
     async def webterm(self, app: Client, message: types.Message):
         """Web terminal through a tunnel - <code>.webterm [stop]</code>"""
-        if message.get_args_raw().strip() == "stop":
+        if (message.get_args_raw() or "").strip() == "stop":
             if not self._web:
                 return await message.answer(self.strings("web_not_running"))
-
             await self._web_stop(self.strings("web_closed"))
             return await message.answer(self.strings("web_closed"))
+
+        if not bool(self.config.get("ALLOW_WEBTERM")):
+            return await message.answer(self.strings("web_disabled"))
 
         if self._web:
             return await message.answer(
@@ -432,8 +592,15 @@ class TerminalMod(loader.Module):
         await ws.prepare(request)
         w["sockets"].add(ws)
 
-        shell = shlex.quote(os.environ.get("SHELL", "/bin/bash"))
-        process, master = await spawn_pty(f"exec {shell} -l", "xterm-256color")
+        wrapper, _ = self._wrapper()
+        shell = os.environ.get("SHELL", "/bin/bash")
+        process, master = await spawn(
+            (),
+            wrapper=wrapper,
+            cwd=self.workdir,
+            term="xterm-256color",
+            shell=f"exec {shlex.quote(shell)} -l",
+        )
         loop = asyncio.get_running_loop()
 
         def on_read():
@@ -443,7 +610,8 @@ class TerminalMod(loader.Module):
                 data = b""
 
             if not data:
-                loop.remove_reader(master)
+                with contextlib.suppress(ValueError):
+                    loop.remove_reader(master)
                 utils.spawn(ws.close())
                 return
 
@@ -457,7 +625,7 @@ class TerminalMod(loader.Module):
 
                 data = json.loads(msg.data)
                 if "input" in data:
-                    os.write(master, data["input"].encode())
+                    os.write(master, str(data["input"]).encode())
                 elif "resize" in data:
                     cols, rows = data["resize"]
                     fcntl.ioctl(
@@ -468,9 +636,11 @@ class TerminalMod(loader.Module):
         finally:
             w["sockets"].discard(ws)
             w["last"] = time.time()
-            loop.remove_reader(master)
+            with contextlib.suppress(ValueError):
+                loop.remove_reader(master)
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGHUP)
-            os.close(master)
+            with contextlib.suppress(OSError):
+                os.close(master)
 
         return ws

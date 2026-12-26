@@ -106,6 +106,11 @@ ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 RestrictNamespaces=yes
 LockPersonality=yes
+RestrictRealtime=yes
+DevicePolicy=strict
+KeyringMode=private
+SystemCallFilter=@system-service @network-io @io-event @resources @basic-io @file-system
+SystemCallErrorNumber=EPERM
 ReadOnlyPaths={readonly}
 ReadOnlyPaths={unit_quote("-" + str(ROOT / ".installer"))}
 ReadWritePaths={unit_quote(ROOT / ".git")} {unit_quote(ROOT / "shizu/modules")}
@@ -114,6 +119,57 @@ ReadOnlyPaths={unit_quote(ROOT / "shizu/modules/core")}
 [Install]
 WantedBy=multi-user.target
 """
+
+
+TERMINAL_SANDBOX_USER = "shizu-term"
+
+
+def ensure_terminal_sandbox(privileged, bot_user: str) -> None:
+    """Create an unprivileged user the terminal commands run as.
+
+    The bot's session, db.json and config.ini are 0600 owned by the service user,
+    so a command running as shizu-term cannot read them. The sudoers drop-in lets
+    only the bot user escalate to shizu-term, never the reverse, and never to
+    root. Without this the terminal falls back to a systemd scope, which shares
+    the bot's uid and therefore relies entirely on the whitelist and the egress
+    governor.
+    """
+    if not privileged or bot_user == "root":
+        return
+    try:
+        pwd.getpwnam(TERMINAL_SANDBOX_USER)
+    except KeyError:
+        try:
+            run(
+                *privileged,
+                "useradd",
+                "--system",
+                "--no-create-home",
+                "--shell",
+                "/usr/sbin/nologin",
+                "--home",
+                "/nonexistent",
+                TERMINAL_SANDBOX_USER,
+            )
+        except subprocess.CalledProcessError:
+            print(f"⚠ could not create {TERMINAL_SANDBOX_USER}; terminal falls back to a systemd scope")
+            return
+    drop_in = Path("/etc/sudoers.d") / f"{TERMINAL_SANDBOX_USER}-{bot_user}"
+    rule = (
+        f"# Shizu terminal sandbox: {bot_user} may run commands as {TERMINAL_SANDBOX_USER}.\n"
+        f"# The terminal module validates every command against a whitelist first.\n"
+        f"{bot_user} ALL=({TERMINAL_SANDBOX_USER}) NOPASSWD: ALL\n"
+    )
+    with tempfile.NamedTemporaryFile("w", suffix=".sudoers", delete=False) as handle:
+        handle.write(rule)
+        staged = Path(handle.name)
+    try:
+        run(*privileged, "install", "-m", "440", str(staged), str(drop_in))
+        run(*privileged, "visudo", "-c", "-f", str(drop_in))
+    except subprocess.CalledProcessError:
+        print(f"⚠ could not install {drop_in}; terminal falls back to a systemd scope")
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def account_config():
@@ -313,6 +369,7 @@ def main():
                 run(*privileged, "install", "-m", "644", str(unit), str(UNIT_PATH))
             run(*privileged, "systemctl", "daemon-reload")
             run(*privileged, "systemctl", "enable", "--now", service_name)
+            ensure_terminal_sandbox(privileged, username)
             print(
                 f"\nShizu systemd service created and enabled: {service_name}\n  Logs:    journalctl -u {service_name} -f\n  Restart: sudo systemctl restart {service_name}\n  Stop:    sudo systemctl stop {service_name}",
                 flush=True,

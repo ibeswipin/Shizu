@@ -116,15 +116,18 @@ class ModuleLoader:
                 ported = True
                 port_engine = result.engine
 
-        # Step 2b: safety scan — block modules with dangerous constructs.
+        # Step 2b: static review. Only constructs the runtime governor cannot
+        # see are refused; everything else is a capability the owner approves on
+        # the BeSafe card and `shizu.egress` then enforces per operation.
         safety = transpiler.scan_safety(module_source)
-        if not safety.safe:
+        if safety.blocked:
             reasons = "\n".join(safety.reasons[:5])
             return self._fail(
                 original_source,
                 origin,
                 "Module blocked for safety:\n" + reasons,
             )
+        manager.record_capabilities(original_source, origin, safety)
 
         is_telethon = manager._is_telethon_module(module_source)
 

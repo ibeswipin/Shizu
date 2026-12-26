@@ -27,7 +27,7 @@ from pyrogram import Client, filters, types
 from pyrogram.handlers import EditedMessageHandler, MessageHandler
 from telethon import events
 
-from shizu import database, loader, utils
+from shizu import database, loader, magics, utils
 from shizu import logger as lo
 from shizu.besafe import BeSafe
 from shizu.diagnostics import profiler, reports
@@ -76,9 +76,17 @@ class BaseDispatcherManager:
         chat_id = getattr(message, "chat_id", None)
         if chat_id is None:
             chat_id = getattr(getattr(message, "chat", None), "id", None)
-        if not utils.is_system_chat(chat_id, getattr(self.modules, "_db", None)):
+        db = getattr(self.modules, "_db", None)
+        if not utils.is_protected_chat(chat_id, db):
             return False
         if getattr(message, "service", None) or getattr(message, "action", None):
+            return True
+
+        # The login chat and the owner's protected peers are hidden from every
+        # plugin path but never modified: login codes and saved passwords are
+        # the owner's, and deleting them would break the account. Only Shizu's
+        # own service chats quarantine foreign messages.
+        if not utils.is_system_chat(chat_id, db):
             return True
 
         sender = getattr(message, "from_user", None) or getattr(message, "sender", None)
@@ -333,31 +341,14 @@ class DispatcherManager(BaseDispatcherManager):
         """Handle message"""
         if await self._protect_service_chat(message):
             return
+
+        # Bind the v2 helper surface before watchers run: in v2 watchers and
+        # command handlers received the same class-patched Message, so a watcher
+        # calling message.get_args() / message.answer() must keep working.
+        # magics.bind also re-binds every message utils.answer returns, which is
+        # what makes `message = await message.answer(...)` chains edit in place.
+        magics.bind(message, app)
         await self._handle_watchers(app, message)
-
-        # Bind per-instance helpers. kurigram's Message has no get_args /
-        # get_args_raw / get_args_html, and assigning a plain function to an
-        # instance attribute does NOT bind the first argument, so every helper
-        # is wrapped in a closure over this concrete message. answer keeps the
-        # rich_message / reply_markup support; the rest unblock logs, suspend,
-        # perf, eval, terminal, dlmod, besafe, systemd, panel, help and more.
-        answer_fn = lambda response, **kwargs: utils.answer(
-            message, response, **kwargs
-        )
-        get_args_fn = lambda: utils.get_args(message)
-        get_args_raw_fn = lambda: utils.get_args_raw(message) or ""
-        get_args_html_fn = lambda: utils.get_args_html(message)
-
-        for _name, _fn in (
-            ("answer", answer_fn),
-            ("get_args", get_args_fn),
-            ("get_args_raw", get_args_raw_fn),
-            ("get_args_html", get_args_html_fn),
-        ):
-            try:
-                object.__setattr__(message, _name, _fn)
-            except Exception:
-                setattr(message, _name, _fn)
 
         prefix, command, args = utils.get_full_command(message)
         if not (command or args):

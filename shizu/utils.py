@@ -112,10 +112,23 @@ FormattingEntity = (
 
 ListLike = list | set | tuple
 
-
-db = database.db
-
+# ``utils.db`` is resolved per access, not bound here. A module-level alias would
+# freeze the raw store at import time, and every module receives ``utils`` in its
+# exec namespace (ShizuEval hands it to ``meval``), so ``utils.db.get("shizu.bot",
+# "token")`` would have been a token theft with no file access to audit.
 logger = logging.getLogger(__name__)
+
+
+def __getattr__(name: str):
+    if name == "db":
+        import sys
+
+        from shizu.dbproxy import view_for
+
+        # ``database.db`` resolves to the raw store for this trusted module, and
+        # the frame below it decides whether the asker is a plugin.
+        return view_for(database.db, sys._getframe(1))
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class PremiumRequired(ValueError):
@@ -335,7 +348,45 @@ async def ensure_bot_in_chat(app: Client, chat) -> None:
         await invite_bot(app, chat)
 
 
+TELEGRAM_SERVICE_CHAT = 777000
+
+
+def is_service_chat(chat_id) -> bool:
+    """Telegram's own service chat: login codes and account-security notices"""
+    return chat_id == TELEGRAM_SERVICE_CHAT
+
+
+def protected_chats(db=None) -> list:
+    """Peers the owner marked off-limits for plugins (Saved Messages, password
+    notes). Protected folders are stored as their peer IDs, the same list."""
+    store = database.db if db is None else db
+    protected = [
+        chat_id for chat_id in store.get("shizu.security", "protected_chats", []) or []
+    ]
+    me = store.get("shizu.me", "me", None)
+    if me and store.get("shizu.security", "protect_saved", True):
+        protected.append(me)
+    return protected
+
+
+def is_protected_chat(chat_id, db=None) -> bool:
+    """True for peers no module, watcher, raw handler or AI agent may touch"""
+    if chat_id is None:
+        return False
+    if is_service_chat(chat_id):
+        return True
+    store = database.db if db is None else db
+    if any(
+        chat_id == store.get("shizu.chat", key, None)
+        for key in ("logs", "backup", "besafe")
+    ):
+        return True
+    return any(chat_id == peer for peer in protected_chats(store))
+
+
 def is_system_chat(chat_id, db=None) -> bool:
+    """Shizu's own service chats. Foreign messages there are quarantined, so the
+    dispatcher deletes them; the login chat is only dropped, never deleted."""
     if chat_id is None:
         return False
     store = database.db if db is None else db
@@ -662,27 +713,42 @@ async def answer(
 
 
     """
+    from shizu import magics
+
     if rich_message is not None:
-        return await send_rich(
-            message, rich_message, str(response), reply_markup=reply_markup, **kwargs
+        return magics.bind_all(
+            await send_rich(
+                message,
+                rich_message,
+                str(response),
+                reply_markup=reply_markup,
+                **kwargs,
+            ),
+            getattr(message, "_client", None),
         )
     if rich:
         if not needs_bot(reply_markup) and not re.search(
             r"<tg-button\b[^>]*\bref\s*=", str(response), re.I
         ):
-            return await send_rich(
-                message,
-                {"html": str(response)},
-                str(response),
-                reply_markup=reply_markup,
-                **kwargs,
+            return magics.bind_all(
+                await send_rich(
+                    message,
+                    {"html": str(response)},
+                    str(response),
+                    reply_markup=reply_markup,
+                    **kwargs,
+                ),
+                getattr(message, "_client", None),
             )
-        return await message._client._inline.form(
-            text=str(response),
-            message=message,
-            reply_markup=reply_markup,
-            rich=True,
-            **kwargs,
+        return magics.bind_all(
+            await message._client._inline.form(
+                text=str(response),
+                message=message,
+                reply_markup=reply_markup,
+                rich=True,
+                **kwargs,
+            ),
+            getattr(message, "_client", None),
         )
 
     messages = []
@@ -719,7 +785,7 @@ async def answer(
         else:
             app.me = await app.get_me()
             messages.append(await message.reply_document(response, **kwargs))
-        return messages[0] if messages else None
+        return magics.bind_all(messages[0] if messages else None, app)
 
     if photo_:
         if is_telethon:
@@ -746,7 +812,7 @@ async def answer(
                     response, reply_to_message_id=reply_id, **kwargs
                 )
             )
-        return messages[0] if messages else None
+        return magics.bind_all(messages[0] if messages else None, app)
 
     if isinstance(response, str):
         if is_telethon:
@@ -840,7 +906,7 @@ async def answer(
                     )
                 )
 
-    return messages[0] if messages else None
+    return magics.bind_all(messages[0] if messages else None, app)
 
 
 def array_sum(array: list) -> Any:
@@ -1183,11 +1249,7 @@ def remove_html(text: str, escape: bool = False, keep_emojis: bool = False) -> s
     """Strip HTML tags from `text`; optionally keep custom emoji tags"""
     keep = r"(?!/?(?:emoji|tg-emoji)\b)" if keep_emojis else ""
     stripped = re.sub(rf"<{keep}/?[^>]*?>", "", str(text))
-    return (
-        escape_html(html.unescape(stripped))
-        if escape
-        else html.unescape(stripped)
-    )
+    return escape_html(html.unescape(stripped)) if escape else html.unescape(stripped)
 
 
 def check_url(url: str) -> bool:
