@@ -44,8 +44,8 @@ import io
 import logging
 import time
 
-from aiogram.types import CallbackQuery
 from aiogram.exceptions import TelegramAPIError
+from aiogram.types import CallbackQuery
 from pyrogram import Client, types
 
 from shizu import loader, logger
@@ -127,9 +127,7 @@ class TesterMod(loader.Module):
 
         ping = round((time.perf_counter_ns() - start) / 10**6, 3)
 
-        await ms.edit(
-            self.strings("ping").format(ping),
-        )
+        await ms.answer(self.strings("ping").format(ping))
 
     @loader.command()
     async def suspend(self, app: Client, message: types.Message):

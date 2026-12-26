@@ -20,8 +20,11 @@ import logging
 import re
 import time
 
-from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.exceptions import TelegramBadRequest, TelegramUnauthorizedError
+from aiogram.types import (
+    CallbackQuery,
+    FSInputFile,
+)
 from pyrogram import Client, enums
 from pyrogram.errors import (
     AuthKeyDuplicated,
@@ -364,7 +367,7 @@ class ShizuOnload(loader.Module):
                     with contextlib.suppress(Exception):
                         await app.send_message(
                             restart["chat"],
-                            restarted_text,
+                            utils.strip_custom_emoji(restarted_text),
                             parse_mode=enums.ParseMode.HTML,
                         )
 

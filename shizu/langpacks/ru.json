@@ -787,5 +787,7 @@
   "shizu.modules.ShizuBeSafe.trust_expired": "⌛️ Временное доверие закончилось: <code>{}</code>",
   "shizu.modules.ShizuOnload.welcome": "👋 <b>Добро пожаловать в Shizu!</b> Юзербот установлен и работает.\n\n<b>С чего начать</b>\n▫️ <code>.help</code> — все модули\n▫️ <code>.help &lt;модуль или команда&gt;</code> — подробнее об одном\n▫️ <code>.dlmod &lt;ссылка&gt;</code> — установить модуль по ссылке\n▫️ <code>.loadmod</code> — ответом на файл, чтобы установить его\n▫️ <code>.unloadmod &lt;имя&gt;</code> — удалить модуль\n▫️ /panel — управлять Shizu прямо из этого бота\n\n🔒 Удаление аккаунта и другие опасные запросы заблокированы по умолчанию.\n\nВыберите язык ниже. Вопросы — в @shizu_talks.",
   "shizu.modules.ShizuLoader.cfg_auto_port_modules": "Автоматически перебирать исходники модулей Heroku/Hikka в нативный код Shizu перед загрузкой",
-  "shizu.modules.ShizuLoader.cfg_label_auto_port_modules": "Автопорт модулей"
+  "shizu.modules.ShizuLoader.cfg_label_auto_port_modules": "Автопорт модулей",
+  "shizu.modules.ShizuBackuper.wipe_warning": "⚠️ Это удалит ВСЮ локальную базу: настройки модулей, префиксы, алиасы, загруженные сторонние модули и токен бота. При следующем запуске будет создан чистый db.json, новый бот и сервис-чаты, префикс сбросится на `.`. Сессия Telegram сохранится.\n\nДля подтверждения отправьте `wipedb confirm` (с вашим текущим префиксом).",
+  "shizu.modules.ShizuBackuper.wiping": "🗑 База данных очищена. Перезапуск с чистым db.json..."
 }

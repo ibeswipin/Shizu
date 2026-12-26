@@ -786,5 +786,7 @@
   "shizu.modules.ShizuBeSafe.trust_expired": "⌛️ Temporary trust ended: <code>{}</code>",
   "shizu.modules.ShizuOnload.welcome": "👋 <b>Welcome to Shizu!</b> Your userbot is installed and running.\n\n<b>Getting started</b>\n▫️ <code>.help</code> — all modules\n▫️ <code>.help &lt;module or command&gt;</code> — details on one\n▫️ <code>.dlmod &lt;link&gt;</code> — install a module from a link\n▫️ <code>.loadmod</code> — reply to a file to install it\n▫️ <code>.unloadmod &lt;name&gt;</code> — remove a module\n▫️ /panel — control Shizu right from this bot\n\n🔒 Account deletion and other dangerous requests are blocked by default.\n\nPick your language below. Questions go to @shizu_talks.",
   "shizu.modules.ShizuLoader.cfg_auto_port_modules": "Automatically recombine Heroku/Hikka module sources into native Shizu code before loading",
-  "shizu.modules.ShizuLoader.cfg_label_auto_port_modules": "Auto-port modules"
+  "shizu.modules.ShizuLoader.cfg_label_auto_port_modules": "Auto-port modules",
+  "shizu.modules.ShizuBackuper.wipe_warning": "⚠️ This will delete the ENTIRE local database: all module settings, prefixes, aliases, loaded custom modules and the bot token. On the next start Shizu creates a fresh db.json, a new bot and service chats, and the prefix resets to `.`. Your Telegram session is kept.\n\nTo confirm, send `wipedb confirm` (with your current prefix).",
+  "shizu.modules.ShizuBackuper.wiping": "🗑 Database wiped. Restarting with a clean db.json..."
 }

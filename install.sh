@@ -427,9 +427,9 @@ if os.path.exists(state_file):
         fi
 
         # Remove config and data (if exist)
-        if [[ -f "$SHIZU_ROOT/config.ini" || -d "$SHIZU_ROOT/data" || -d "$SHIZU_ROOT/sessions" || -f "$SHIZU_ROOT/backup.key" ]]; then
-            rm -rf "$SHIZU_ROOT/config.ini" "$SHIZU_ROOT/data" "$SHIZU_ROOT/sessions" "$SHIZU_ROOT/backup.key"
-            ok "Конфигурация и данные удалены"
+        if [[ -f "$SHIZU_ROOT/config.ini" || -d "$SHIZU_ROOT/data" || -d "$SHIZU_ROOT/sessions" || -f "$SHIZU_ROOT/backup.key" || -f "$SHIZU_ROOT/db.json" ]]; then
+            rm -rf "$SHIZU_ROOT/config.ini" "$SHIZU_ROOT/data" "$SHIZU_ROOT/sessions" "$SHIZU_ROOT/backup.key" "$SHIZU_ROOT/db.json"
+            ok "Конфигурация и данные удалены (включая db.json)"
         else
             info "Конфигурация уже удалена"
         fi
@@ -493,9 +493,9 @@ if os.path.exists(state_file):
         fi
 
         # Remove config and data (if exist)
-        if [[ -f "$SHIZU_ROOT/config.ini" || -d "$SHIZU_ROOT/data" || -d "$SHIZU_ROOT/sessions" || -f "$SHIZU_ROOT/backup.key" ]]; then
-            rm -rf "$SHIZU_ROOT/config.ini" "$SHIZU_ROOT/data" "$SHIZU_ROOT/sessions" "$SHIZU_ROOT/backup.key"
-            ok "Конфигурация и данные удалены"
+        if [[ -f "$SHIZU_ROOT/config.ini" || -d "$SHIZU_ROOT/data" || -d "$SHIZU_ROOT/sessions" || -f "$SHIZU_ROOT/backup.key" || -f "$SHIZU_ROOT/db.json" ]]; then
+            rm -rf "$SHIZU_ROOT/config.ini" "$SHIZU_ROOT/data" "$SHIZU_ROOT/sessions" "$SHIZU_ROOT/backup.key" "$SHIZU_ROOT/db.json"
+            ok "Конфигурация и данные удалены (включая db.json)"
         else
             info "Конфигурация уже удалена"
         fi

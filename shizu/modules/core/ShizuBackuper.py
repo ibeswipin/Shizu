@@ -15,7 +15,6 @@
 
 # meta banner: https://github.com/ibeswipin/Shizu/raw/refs/heads/beta/assets/banners/ShizuBackuper.png
 
-import io
 import time
 from datetime import datetime
 
@@ -123,6 +122,18 @@ class BackupMod(loader.Module):
         await message.answer(text)
 
     @loader.command()
+    async def wipedb(self, app: Client, message: types.Message):
+        """Factory-reset the local database. Usage: wipedb confirm"""
+        if not await self._account_owner(message):
+            return
+        args = str(utils.get_args_raw(message) or "").strip().lower()
+        if args != "confirm":
+            return await message.answer(self.strings("wipe_warning"))
+        await message.answer(self.strings("wiping"))
+        self.db.replace({})
+        utils.restart()
+
+    @loader.command()
     async def restoredb(self, app: Client, message: types.Message):
         """Reply to an encrypted backup to restore; --legacy permits an old JSON file"""
         if not await self._account_owner(message):
@@ -152,10 +163,7 @@ class BackupMod(loader.Module):
         except OSError:
             return await self._error(message, "write_failed")
 
-        await app.send_message(
-            message.chat.id,
-            self.strings("loaded"),
-        )
+        await utils.send_safe(app, message, self.strings("loaded"))
 
         ms = await message.answer(self.strings("restart"))
 

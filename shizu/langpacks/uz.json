@@ -735,5 +735,7 @@
   "shizu.modules.ShizuBeSafe.trust_expired": "⌛️ Vaqtinchalik ishonch tugadi: <code>{}</code>",
   "shizu.modules.ShizuOnload.welcome": "👋 <b>Shizu ga xush kelibsiz!</b> Userbot o'rnatildi va ishlayapti.\n\n<b>Nimadan boshlash kerak</b>\n▫️ <code>.help</code> — barcha modullar\n▫️ <code>.help &lt;modul yoki buyruq&gt;</code> — bittasi haqida batafsil\n▫️ <code>.dlmod &lt;havola&gt;</code> — modulni havoladan o'rnatish\n▫️ <code>.loadmod</code> — faylga javob qilib, uni o'rnatish\n▫️ <code>.unloadmod &lt;nom&gt;</code> — modulni o'chirish\n▫️ /panel — Shizu ni shu botdan boshqarish\n\n🔒 Akkauntni o'chirish va boshqa xavfli so'rovlar sukut bo'yicha bloklangan.\n\nQuyida tilni tanlang. Savollar — @shizu_talks.",
   "shizu.modules.ShizuLoader.cfg_auto_port_modules": "Heroku/Hikka modul manbalarini yuklashdan oldin Shizu ning mahalliy kodiga qayta yig'ish",
-  "shizu.modules.ShizuLoader.cfg_label_auto_port_modules": "Modullarni avtoportlash"
+  "shizu.modules.ShizuLoader.cfg_label_auto_port_modules": "Modullarni avtoportlash",
+  "shizu.modules.ShizuBackuper.wipe_warning": "⚠️ Bu BUTUN mahalliy bazani o'chiradi: modullar sozlamalari, prefikslar, aliaslar, yuklangan uchinchi tomon modullari va bot tokeni. Keyingi ishga tushishda toza db.json, yangi bot va xizmat chatlari yaratiladi, prefiks `.` ga qaytadi. Telegram sessiyangiz saqlanadi.\n\nTasdiqlash uchun `wipedb confirm` (joriy prefiksingiz bilan) yuboring.",
+  "shizu.modules.ShizuBackuper.wiping": "🗑 Ma'lumotlar bazasi tozalandi. Toza db.json bilan qayta ishga tushirilmoqda..."
 }

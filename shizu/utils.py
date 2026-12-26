@@ -669,25 +669,145 @@ def _copy_tl(o: FormattingEntity, client, **kwargs):
     )
 
 
+def _is_document_invalid(error: BaseException) -> bool:
+    text = str(error)
+    return "DOCUMENT_INVALID" in text or "document is invalid" in text.lower()
+
+
+_CUSTOM_EMOJI_TAG_RE = re.compile(
+    r"<emoji\s+(?:id|document_id)\s*=\s*\"?(\d+)\"?\s*>([^<]*)</emoji>"
+    r"|<tg-emoji\s+emoji-id\s*=\s*\"?(\d+)\"?\s*>([^<]*)</tg-emoji>",
+    re.IGNORECASE,
+)
+_CUSTOM_EMOJI_TOKEN_RE = re.compile(r"</?(?:emoji|tg-emoji)\b[^>]*>", re.IGNORECASE)
+_bad_custom_emoji: set[str] | None = None
+
+
+def _known_bad_custom_emoji() -> set[str]:
+    """Document ids Telegram already rejected for this account (best effort)."""
+    global _bad_custom_emoji
+    if _bad_custom_emoji is None:
+        try:
+            _bad_custom_emoji = {
+                str(i)
+                for i in (
+                    database.db.get("shizu.utils", "bad_custom_emoji", None) or []
+                )
+            }
+        except Exception:
+            return set()
+    return _bad_custom_emoji
+
+
+def _remember_bad_custom_emoji(ids) -> None:
+    ids = {str(i) for i in ids}
+    if not ids:
+        return
+    bad = _known_bad_custom_emoji()
+    if not ids - bad:
+        return
+    bad |= ids
+    try:
+        database.db.set("shizu.utils", "bad_custom_emoji", sorted(bad))
+    except Exception:
+        pass
+
+
+def strip_custom_emoji(text: str, *, only_bad: bool = False) -> str:
+    """Replace ``<emoji>``/``<tg-emoji>`` tags with their fallback text.
+
+    ``only_bad=True`` strips only the document ids Telegram already rejected,
+    so premium emoji keep animating for accounts that can use them.
+    """
+    if not isinstance(text, str) or "<" not in text:
+        return text
+    bad = _known_bad_custom_emoji() if only_bad else frozenset()
+
+    def repl(match: re.Match) -> str:
+        emoji_id = match.group(1) or match.group(3)
+        fallback = match.group(2) if match.group(1) else match.group(4)
+        if only_bad and emoji_id not in bad:
+            return match.group(0)
+        return fallback or ""
+
+    stripped = _CUSTOM_EMOJI_TAG_RE.sub(repl, text)
+    if not only_bad and stripped == text and _CUSTOM_EMOJI_TOKEN_RE.search(text):
+        stripped = _CUSTOM_EMOJI_TOKEN_RE.sub("", text)
+    return stripped
+
+
+def _without_custom_emoji_entities(entities):
+    kept = []
+    for entity in entities:
+        if isinstance(entity, MessageEntityCustomEmoji):
+            continue
+        if getattr(entity, "type", None) == enums.MessageEntityType.CUSTOM_EMOJI:
+            continue
+        kept.append(entity)
+    return kept
+
+
+def _sanitize_document_invalid(text, kwargs: dict):
+    if isinstance(text, str):
+        _remember_bad_custom_emoji(
+            match.group(1) or match.group(3)
+            for match in _CUSTOM_EMOJI_TAG_RE.finditer(text)
+        )
+        text = strip_custom_emoji(text)
+    if kwargs.get("entities"):
+        kwargs = dict(kwargs)
+        kwargs["entities"] = _without_custom_emoji_entities(kwargs["entities"])
+    return text, kwargs
+
+
 async def _safe_edit_or_send(message, app, text, reply_id, **kwargs):
-    """Try to edit message, fall back to send_message on DocumentInvalid."""
+    """Edit a message; on DocumentInvalid strip custom emoji and retry, then send."""
+    if isinstance(text, str):
+        text = strip_custom_emoji(text, only_bad=True)
     try:
         return await message.edit(text=text, **kwargs)
     except Exception as e:
-        if "DOCUMENT_INVALID" in str(e):
-            return await app.send_message(
-                message.chat.id,
-                text,
-                reply_to_message_id=(
-                    message.topic.id
-                    if hasattr(message, "topic") and message.topic
-                    else reply_id
-                    if reply_id
-                    else None
-                ),
-                **kwargs,
-            )
-        raise
+        if not _is_document_invalid(e):
+            raise
+        text, kwargs = _sanitize_document_invalid(text, kwargs)
+    try:
+        return await message.edit(text=text, **kwargs)
+    except Exception:
+        pass
+    return await _pyro_send_answer(app, message, text, reply_id, **kwargs)
+
+
+async def _pyro_send_answer(app, message, response, reply_id, **kwargs):
+    """Send an answer, retrying without custom emoji when Telegram rejects them"""
+    reply_to = (
+        message.topic.id
+        if hasattr(message, "topic") and message.topic
+        else reply_id
+        if reply_id
+        else None
+    )
+    try:
+        return await app.send_message(
+            message.chat.id, response, reply_to_message_id=reply_to, **kwargs
+        )
+    except Exception as e:
+        if not _is_document_invalid(e):
+            raise
+        return await app.send_message(
+            message.chat.id,
+            strip_custom_emoji(response),
+            reply_to_message_id=reply_to,
+            **kwargs,
+        )
+
+
+async def send_safe(app, message, text, reply_id=None, **kwargs):
+    """Send `text` into `message`'s chat, dropping custom emoji if rejected.
+
+    For core modules that must post a *separate* message (not edit the command)
+    and cannot rely on ``message.answer``/``utils.answer``.
+    """
+    return await _pyro_send_answer(app, message, text, reply_id, **kwargs)
 
 
 async def answer(
@@ -835,18 +955,32 @@ async def answer(
                     try:
                         await message.edit(response, **kwargs)
                         messages.append(message)
-                    except Exception:
+                    except Exception as e:
+                        if _is_document_invalid(e):
+                            response = strip_custom_emoji(response)
                         messages.append(
                             await app.send_message(
                                 message.peer_id, response, reply_to=reply_id, **kwargs
                             )
                         )
                 else:
-                    messages.append(
-                        await app.send_message(
-                            message.peer_id, response, reply_to=reply_id, **kwargs
+                    try:
+                        messages.append(
+                            await app.send_message(
+                                message.peer_id, response, reply_to=reply_id, **kwargs
+                            )
                         )
-                    )
+                    except Exception as e:
+                        if not _is_document_invalid(e):
+                            raise
+                        messages.append(
+                            await app.send_message(
+                                message.peer_id,
+                                strip_custom_emoji(response),
+                                reply_to=reply_id,
+                                **kwargs,
+                            )
+                        )
         else:
             info = await app.parser.parse(response, kwargs.get("parse_mode", None))
             text, entities = str(info["message"]), info.get("entities", [])
@@ -891,17 +1025,8 @@ async def answer(
                             and message.from_user
                             and message.from_user.is_self
                         )
-                        else await app.send_message(
-                            message.chat.id,
-                            response,
-                            reply_to_message_id=(
-                                message.topic.id
-                                if hasattr(message, "topic") and message.topic
-                                else reply_id
-                                if reply_id
-                                else None
-                            ),
-                            **kwargs,
+                        else await _pyro_send_answer(
+                            app, message, response, reply_id, **kwargs
                         )
                     )
                 )
