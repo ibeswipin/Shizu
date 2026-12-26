@@ -206,14 +206,20 @@ def account_config():
 
 
 def has_sudo() -> bool:
-    """Check if sudo is available and user has passwordless sudo or can enter password."""
+    """Check if sudo is available: passwordless, or authenticatable in this terminal."""
     if os.geteuid() == 0:
         return True
     if not shutil.which("sudo"):
         return False
     try:
-        # -n = non-interactive, -v = validate
-        return subprocess.run(["sudo", "-n", "-v"], capture_output=True).returncode == 0
+        if subprocess.run(["sudo", "-n", "-v"], capture_output=True).returncode == 0:
+            return True
+    except Exception:
+        return False
+    if not sys.stdin.isatty():
+        return False
+    try:
+        return subprocess.run(["sudo", "-v"]).returncode == 0
     except Exception:
         return False
 
@@ -321,6 +327,12 @@ def main():
             use_user_service = False
     
     privileged = [] if os.geteuid() == 0 else (["sudo"] if sudo_available else [])
+    if use_service and not use_user_service and not privileged:
+        raise RuntimeError(
+            "A system-level systemd service needs sudo, and no working sudo was found. "
+            "Choose the user-level service or a manual start, or run the installer from a "
+            "sudo-capable account."
+        )
     if use_service:
         # Determine service username
         if args.service_user:
@@ -340,7 +352,7 @@ def main():
             if username == "root":
                 raise RuntimeError("Install Shizu as an ordinary user; a root service is refused. Use --root, --service-user, or --create-user.")
         if privileged:
-            run(*privileged, "sudo", "-v")
+            run(*privileged, "true")
     elif sys.platform.startswith("linux") and not systemd:
         print("systemd was not found. Start Shizu manually with bash start.sh.")
     

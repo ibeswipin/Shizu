@@ -577,10 +577,10 @@ def main() -> int:
             stage2_args.extend(["--service-user", args.service_user])
         if args.create_user:
             stage2_args.extend(["--create-user", args.create_user])
-        if args.skip_systemd or args.systemd_mode in ("manual", "skip"):
+        if args.systemd_mode:
+            stage2_args.extend(["--systemd-mode", args.systemd_mode])
+        elif args.skip_systemd:
             stage2_args.append("--skip-systemd")
-        if args.systemd_mode == "user":
-            stage2_args.extend(["--systemd-mode", "user"])
         if args.service_name:
             stage2_args.extend(["--service-name", args.service_name])
         os.execv(venv_py, [venv_py] + stage2_args)

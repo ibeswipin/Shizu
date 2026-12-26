@@ -326,8 +326,9 @@ run_python_installer() {
     args+=(--non-interactive)
     [[ "$PYTHON_VER" != "auto" ]] && args+=(--python "$PYTHON_VER") || args+=(--auto)
     [[ "$INTERFACE_MODE" == "terminal" ]] && args+=(--no-web)
+    [[ -n "$INTERFACE_MODE" ]] && args+=(--interface-mode "$INTERFACE_MODE")
+    [[ -n "$SYSTEMD_MODE" ]] && args+=(--systemd-mode "$SYSTEMD_MODE")
     [[ "$SYSTEMD_MODE" == "skip" ]] && args+=(--skip-systemd)
-    [[ "$SYSTEMD_MODE" == "user" ]] && args+=(--skip-systemd)  # handled separately
     
     # Pass service name
     args+=(--service-name "$service_name")
