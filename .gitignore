@@ -21,6 +21,7 @@ venv.bak/
 
 # Cache files
 data/
+.installer/state.json
 .cache/
 .cache/
 .ruff_cache
