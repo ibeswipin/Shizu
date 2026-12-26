@@ -323,6 +323,7 @@ run_python_installer() {
     export UV_CACHE_DIR="$SHIZU_ROOT/.installer/cache"
     
     local args=()
+    args+=(--non-interactive)
     [[ "$PYTHON_VER" != "auto" ]] && args+=(--python "$PYTHON_VER") || args+=(--auto)
     [[ "$INTERFACE_MODE" == "terminal" ]] && args+=(--no-web)
     [[ "$SYSTEMD_MODE" == "skip" ]] && args+=(--skip-systemd)

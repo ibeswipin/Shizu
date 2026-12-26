@@ -1,0 +1,9 @@
+{
+  "service_user_mode": "current",
+  "service_user": "sh",
+  "python_version": "auto",
+  "interface_mode": "web",
+  "systemd_mode": "manual",
+  "confirmed": true,
+  "service_name": "shizu_13162070.service"
+}

@@ -491,6 +491,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--service-user", help="run service as existing user")
     p.add_argument("--create-user", help="create a new system user for the service")
     p.add_argument("--yes", "-y", action="store_true", help="answer yes to all prompts")
+    p.add_argument(
+        "--non-interactive",
+        action="store_true",
+        help="never prompt; take defaults (used by install.sh which already collected answers)",
+    )
     p.add_argument("--dry-run", action="store_true", help="print actions without executing")
     p.add_argument("--skip-systemd", action="store_true", help="do not install systemd unit")
     p.add_argument("--systemd-mode", choices=["system", "user", "manual", "skip"], help="systemd mode")
