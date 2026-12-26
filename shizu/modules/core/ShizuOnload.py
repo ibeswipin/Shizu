@@ -148,7 +148,8 @@ class ShizuOnload(loader.Module):
         await call.answer()
         with contextlib.suppress(TelegramBadRequest):
             await call.message.edit_caption(
-                self.strings("welcome"), reply_markup=self._welcome_markup()
+                caption=self.strings("welcome"),
+                reply_markup=self._welcome_markup(),
             )
 
     @loader.on_bot(

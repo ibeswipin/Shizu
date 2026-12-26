@@ -14,7 +14,9 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import asyncio
+import contextlib
 import logging
+import signal
 
 from pyrogram.methods.utilities.idle import idle
 
@@ -76,6 +78,17 @@ async def main():
         if not db.get("shizu.me", "me", None):
             id_ = (await app.get_me()).id
             db.set("shizu.me", "me", id_)
+
+        logging.info("Shizu is online — accepting commands")
+
+        # Placeholder dispositions so kurigram's idle() installs its own
+        # SIGINT/SIGTERM handlers and shuts the process down gracefully.
+        # aiogram polling runs with handle_signals=False (see bot/core.py),
+        # otherwise it swallows SIGTERM, stops only its own polling and
+        # leaves the userbot idling forever.
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with contextlib.suppress(Exception):
+                signal.signal(sig, lambda *_: None)
 
         await idle()
         SafeMode.stopped_cleanly(db)

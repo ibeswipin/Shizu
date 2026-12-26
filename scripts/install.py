@@ -432,13 +432,16 @@ def main():
             )
     else:
         print(
-            "\nStarting Shizu. Press Ctrl+C to stop. Next time start it with: bash start.sh",
+            "\nStarting Shizu in the background. It keeps running after this terminal closes.\n"
+            "  Status: bash start.sh status\n"
+            "  Stop:   bash start.sh stop\n"
+            "  Console log: data/console.log",
             flush=True,
         )
-        start_cmd = [str(PYTHON), "-u", "-m", "shizu"]
+        start_cmd = ["bash", "start.sh", "--bg"]
         if args.no_web:
             start_cmd.append("--no-web")
-        os.execv(str(PYTHON), start_cmd)
+        os.execvp(start_cmd[0], start_cmd)
 
 
 if __name__ == "__main__":

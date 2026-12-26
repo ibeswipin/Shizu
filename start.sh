@@ -120,8 +120,9 @@ if pid_alive; then
 fi
 
 : > "$CONSOLE_LOG"
-# setsid + bash -c so the recorded pid is the bot itself (bash execs into python)
-setsid bash -c 'echo $$ > "$1"; exec "$2" -u -m shizu "${@:3}"' _ \
+# setsid + bash -c so the recorded pid is the bot itself (bash execs into python).
+# PYTHONFAULTHANDLER lets `kill -ABRT <pid>` dump thread stacks for diagnostics.
+PYTHONFAULTHANDLER=1 setsid bash -c 'echo $$ > "$1"; exec "$2" -u -m shizu "${@:3}"' _ \
     "$PIDFILE" "$VENV_PY" ${ARGS[@]+"${ARGS[@]}"} < /dev/null >> "$CONSOLE_LOG" 2>&1 &
 
 pid=""
@@ -154,12 +155,18 @@ fi
 
 deadline=$((SECONDS + START_TIMEOUT))
 while ((SECONDS < deadline)); do
-    if line=$(grep -m1 "Web interface available at" "$CONSOLE_LOG" 2>/dev/null); then
+    if line=$(grep -m1 -E "Shizu is online|Web interface available at" "$CONSOLE_LOG" 2>/dev/null); then
         line=${line//$'\x1b'\[[0-9;]*m/}
         echo
-        echo "Shizu is running in background (pid $pid)."
-        echo "$line"
-        echo "Log: $(pwd)/$CONSOLE_LOG   Stop: bash start.sh stop"
+        if [[ "$line" == *"Web interface available at"* ]]; then
+            echo "Shizu is starting in background (pid $pid). Login is not finished yet:"
+            echo "$line"
+            echo "Open the link, log in, then follow progress in: $(pwd)/$CONSOLE_LOG"
+        else
+            echo "Shizu is running in background (pid $pid)."
+            echo "$line"
+            echo "Log: $(pwd)/$CONSOLE_LOG   Stop: bash start.sh stop"
+        fi
         exit 0
     fi
     if ! kill -0 "$pid" 2>/dev/null; then

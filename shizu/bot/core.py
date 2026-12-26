@@ -116,7 +116,7 @@ class BotManager(Events, TokenManager):
             self._callback_query_handler, lambda _: True
         )
 
-        utils.spawn(self._dp.start_polling(self.bot))
+        utils.spawn(self._dp.start_polling(self.bot, handle_signals=False))
 
         self.bot.manager = self
         self.init_complete = True

@@ -348,7 +348,9 @@ class UpdateMod(loader.Module):
         try:
             await call.answer(self.strings("updating"))
             if not await asyncio.to_thread(self._pull):
-                return await call.message.edit_caption(self.strings("already_updated"))
+                return await call.message.edit_caption(
+                    caption=self.strings("already_updated")
+                )
             with contextlib.suppress(Exception):
                 await call.message.delete()
             msg = await self.bot.bot.send_message(
