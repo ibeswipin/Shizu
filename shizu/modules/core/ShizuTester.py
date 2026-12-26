@@ -91,7 +91,14 @@ class TesterMod(loader.Module):
         if args and not (lvl := logger.get_valid_level(args)):
             return await message.answer(self.strings("invalid_verb"))
 
-        handler = logging.getLogger().handlers[0]
+        handler = next(
+            (h for h in logging.getLogger().handlers if hasattr(h, "dumps")),
+            None,
+        )
+        if handler is None:
+            return await message.answer(
+                self.strings("no_logs_").format(lvl, logging.getLevelName(lvl))
+            )
         logs = ("\n".join(handler.dumps(lvl))).encode("utf-8")
         if not logs:
             return await message.answer(

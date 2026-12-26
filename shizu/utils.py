@@ -298,7 +298,7 @@ def get_args_raw(message: Message | str) -> str:
     :return: Raw string of arguments
     """
     if not (text := _raw_text(message)):
-        return False if not is_telethon_message(message) else ""
+        return ""
 
     return args[1] if len(args := text.split(maxsplit=1)) > 1 else ""
 

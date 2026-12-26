@@ -20,6 +20,7 @@ env.bak/
 venv.bak/
 
 # Cache files
+data/
 .cache/
 .cache/
 .ruff_cache

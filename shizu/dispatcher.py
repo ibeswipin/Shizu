@@ -335,19 +335,29 @@ class DispatcherManager(BaseDispatcherManager):
             return
         await self._handle_watchers(app, message)
 
-        # Bind message.answer for this instance (rich_message / reply_markup support)
-        try:
-            object.__setattr__(
-                message,
-                "answer",
-                lambda response, **kwargs: utils.answer(message, response, **kwargs),
-            )
-        except Exception:
-            setattr(
-                message,
-                "answer",
-                lambda response, **kwargs: utils.answer(message, response, **kwargs),
-            )
+        # Bind per-instance helpers. kurigram's Message has no get_args /
+        # get_args_raw / get_args_html, and assigning a plain function to an
+        # instance attribute does NOT bind the first argument, so every helper
+        # is wrapped in a closure over this concrete message. answer keeps the
+        # rich_message / reply_markup support; the rest unblock logs, suspend,
+        # perf, eval, terminal, dlmod, besafe, systemd, panel, help and more.
+        answer_fn = lambda response, **kwargs: utils.answer(
+            message, response, **kwargs
+        )
+        get_args_fn = lambda: utils.get_args(message)
+        get_args_raw_fn = lambda: utils.get_args_raw(message) or ""
+        get_args_html_fn = lambda: utils.get_args_html(message)
+
+        for _name, _fn in (
+            ("answer", answer_fn),
+            ("get_args", get_args_fn),
+            ("get_args_raw", get_args_raw_fn),
+            ("get_args_html", get_args_html_fn),
+        ):
+            try:
+                object.__setattr__(message, _name, _fn)
+            except Exception:
+                setattr(message, _name, _fn)
 
         prefix, command, args = utils.get_full_command(message)
         if not (command or args):
