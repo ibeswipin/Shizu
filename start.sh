@@ -4,6 +4,13 @@
 #   bash start.sh --bg         start detached; survives closing the terminal
 #   bash start.sh stop         stop the detached instance
 #   bash start.sh status       show whether the detached instance is running
+#
+# --bg is a MANUAL FALLBACK only. It is not a system service: no boot start,
+# no automatic restart after a crash. Prefer the systemd service created by
+# install.sh (one per clone folder, named shizu_<folder>_<suffix>.service and
+# recorded in .installer/state.json). This script refuses to start while an
+# active service owned by THIS folder exists, so the bot never runs twice;
+# services of other clones on the same server are irrelevant here.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
@@ -12,10 +19,40 @@ PIDFILE="data/shizu.pid"
 CONSOLE_LOG="data/console.log"
 START_TIMEOUT=120
 
-if [[ ! -x "$VENV_PY" ]]; then
-    echo 'Shizu is not installed yet. Run: bash install.sh' >&2
-    exit 1
-fi
+# True when a Shizu systemd service owned by THIS project folder is active.
+# Ownership = unit carries our Description and our WorkingDirectory, so other
+# Shizu clones on the same server never block a manual start here.
+systemd_service_active() {
+    local unit name dir root
+    root="$(pwd -P)"
+    for dir in /etc/systemd/system "$HOME/.config/systemd/user"; do
+        [[ -d "$dir" ]] || continue
+        for unit in "$dir"/shizu*.service; do
+            [[ -f "$unit" ]] || continue
+            grep -q "Description=Shizu Telegram userbot" "$unit" || continue
+            grep -qF "$root" "$unit" || continue
+            name=$(basename "$unit")
+            if [[ "$dir" == /etc/* ]]; then
+                systemctl is-active --quiet "$name" 2>/dev/null && return 0
+            else
+                systemctl --user is-active --quiet "$name" 2>/dev/null && return 0
+            fi
+        done
+    done
+    return 1
+}
+
+refuse_if_service_active() {
+    if systemd_service_active; then
+        echo "This Shizu clone already runs as its own systemd service. Refusing to start a second instance." >&2
+        echo "The service name is stored in .installer/state.json. Manage it instead:" >&2
+        echo "  systemctl status <service_name>      # or: systemctl --user status <service_name>" >&2
+        echo "  systemctl restart <service_name>" >&2
+        echo "  sudo systemctl stop <service_name>   # or: systemctl --user stop <service_name>" >&2
+        echo "Other Shizu clones on this server have their own services and are not affected." >&2
+        exit 1
+    fi
+}
 
 usage() {
     cat <<EOF
@@ -27,7 +64,8 @@ Commands:
   status       show whether the detached instance is running
 
 Options:
-  --bg         start detached: the bot keeps running after the terminal closes
+  --bg         start detached: manual fallback, not a systemd service
+               (no boot start, no auto-restart; refuses if shizu.service is active)
   --no-web     terminal setup instead of web setup
   --help, -h   show this help
 
@@ -103,9 +141,17 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# Only start paths need the venv; --help, stop and status work without it.
+if [[ ! -x "$VENV_PY" ]]; then
+    echo 'Shizu is not installed yet. Run: bash install.sh' >&2
+    exit 1
+fi
+
 if [[ $EUID -eq 0 ]]; then
     export SHIZU_ALLOW_ROOT=1
 fi
+
+refuse_if_service_active
 
 if [[ "$MODE" == fg ]]; then
     exec "$VENV_PY" -u -m shizu ${ARGS[@]+"${ARGS[@]}"}

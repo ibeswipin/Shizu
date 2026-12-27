@@ -16,19 +16,45 @@ ok() { printf '%s✓%s %s\n' "$GREEN" "$RESET" "$1"; }
 die() { printf '%sError:%s %s\n' "$RED" "$RESET" "$1" >&2; exit 1; }
 warn() { printf '%sWarning:%s %s\n' "$AMBER" "$RESET" "$1" >&2; }
 
-# Выполнить команду через sudo (не зависает на пароль)
-run_sudo() {
+# Авторизовать sudo один раз. Запрашивает пароль, если терминал интерактивен.
+ensure_sudo() {
     if [[ $EUID -eq 0 ]]; then
-        "$@" || warn "Команда не выполнена: $*"
-    elif sudo -n true 2>/dev/null; then
-        sudo "$@" || warn "Команда не выполнена: $*"
-    else
-        warn "sudo требует пароль, пропускаем: $* (запустите от root или настройте sudo без пароля)"
+        return 0
     fi
+    command -v sudo >/dev/null 2>&1 || return 1
+    if sudo -n true 2>/dev/null; then
+        return 0
+    fi
+    if [[ -t 0 && -t 2 ]]; then
+        info "Требуются права root. Введите пароль sudo:"
+        sudo -v && return 0
+    fi
+    return 1
+}
+
+# Выполнить команду через sudo, запрашивая пароль при необходимости.
+# Возвращает код команды; неудача не останавливает установщик.
+try_sudo() {
+    if [[ $EUID -eq 0 ]]; then
+        "$@"
+    elif ensure_sudo; then
+        sudo "$@"
+    else
+        return 1
+    fi
+}
+
+# Мягкий вариант: печатает предупреждение вместо ошибки (для необязательных шагов)
+run_sudo() {
+    if try_sudo "$@"; then
+        return 0
+    fi
+    warn "Команда не выполнена: $*"
     return 0
 }
 
 trap 'printf "\n%sInstallation failed at line %s.%s Fix the error above and run bash install.sh again.\n" "$RED" "$LINENO" "$RESET" >&2' ERR
+trap 'printf "\n%sInterrupted.%s A Shizu service created before the interruption keeps running. Its name is in .installer/state.json: systemctl status <service_name>\n" "$AMBER" "$RESET" >&2; exit 130' INT
 
 case "$(uname -s)" in
     Linux|Darwin) ;;
@@ -52,6 +78,7 @@ Options:
   --remove       Fully remove everything
   --run          Just run Shizu
   --update       Check for GitHub updates (current branch)
+  --dry-run      Show the exact actions without changing the system
 
 Without options: runs interactive step-by-step installer.
 EOF
@@ -62,23 +89,18 @@ fi
 STATE_FILE="$SHIZU_ROOT/.installer/state.json"
 mkdir -p "$SHIZU_ROOT/.installer"
 
-# Generate random service suffix
-generate_service_suffix() {
-    printf "%05x" $((RANDOM * 32768 + RANDOM))
-}
-
-# Get or create service name
+# Per-clone systemd service name. It is generated once by the Python installer
+# (shizu_<folder>_<suffix>.service) and persisted in this folder's
+# .installer/state.json, so multiple Shizu clones can run as separate services
+# on one server. The shell never invents or changes the name.
 get_service_name() {
-    local state
+    local state saved
     state=$(load_state)
-    if echo "$state" | grep -q "service_name="; then
-        echo "$state" | grep "service_name=" | cut -d= -f2
+    saved=$(echo "$state" | grep '^service_name=' | cut -d= -f2- || true)
+    if [[ -n "$saved" ]]; then
+        echo "$saved"
     else
-        local suffix
-        suffix=$(generate_service_suffix)
-        local service_name="shizu_${suffix}.service"
-        save_state "{\"service_name\":\"$service_name\"}"
-        echo "$service_name"
+        echo "shizu_<folder>_<suffix>.service (назначается при установке)"
     fi
 }
 
@@ -88,6 +110,7 @@ case "${1:-}" in
     --remove) FULL_REMOVE=1; shift ;;
     --run) SKIP_INSTALL=1; shift ;;
     --update) CHECK_UPDATE=1; shift ;;
+    --dry-run) DRY_RUN=1; shift ;;
 esac
 
 # Load previous state
@@ -108,6 +131,9 @@ except:
 }
 
 save_state() {
+    if [[ -n "${DRY_RUN:-}" ]]; then
+        return 0
+    fi
     python3 -c "
 import json, sys, os
 data = {}
@@ -118,16 +144,54 @@ if os.path.exists('$STATE_FILE'):
     except:
         pass
 data.update($1)
+os.makedirs(os.path.dirname('$STATE_FILE'), exist_ok=True)
 with open('$STATE_FILE', 'w') as f:
     json.dump(data, f, indent=2)
 "
+}
+
+# Stop, disable and remove only the Shizu units this project owns
+# (this clone's suffixed unit plus any legacy name). Verifies each removal on
+# disk and returns the number of units that could NOT be removed, so callers
+# never report a false success when sudo was refused.
+remove_owned_units() {
+    local unit name dir failed=0
+    for dir in /etc/systemd/system "$HOME/.config/systemd/user"; do
+        [[ -d "$dir" ]] || continue
+        for unit in "$dir"/shizu*.service; do
+            [[ -f "$unit" ]] || continue
+            grep -q "Description=Shizu Telegram userbot" "$unit" || continue
+            grep -qF "$SHIZU_ROOT" "$unit" || continue
+            name=$(basename "$unit")
+            if [[ "$dir" == /etc/* ]]; then
+                try_sudo systemctl stop "$name" 2>/dev/null || true
+                try_sudo systemctl disable "$name" 2>/dev/null || true
+                try_sudo rm -f "$unit" || true
+                try_sudo systemctl daemon-reload 2>/dev/null || true
+            else
+                timeout 5 systemctl --user stop "$name" 2>/dev/null || true
+                timeout 5 systemctl --user disable "$name" 2>/dev/null || true
+                rm -f "$unit"
+                timeout 5 systemctl --user daemon-reload 2>/dev/null || true
+            fi
+            if [[ -f "$unit" ]]; then
+                warn "Не удалось удалить $unit (нужны права root)"
+                printf '  Выполните вручную: sudo systemctl stop %s && sudo systemctl disable %s && sudo rm -f %s && sudo systemctl daemon-reload\n' \
+                    "$name" "$name" "$unit" >&2
+                failed=$((failed + 1))
+            else
+                ok "Удалён принадлежащий юнит: $name ($dir)"
+            fi
+        done
+    done
+    return $failed
 }
 
 # Check if already installed
 check_existing() {
     local state
     state=$(load_state)
-    if [[ -n "$state" ]] && [[ -z "${REINSTALL:-}" ]] && [[ -z "${FULL_REMOVE:-}" ]] && [[ -z "${SKIP_INSTALL:-}" ]] && [[ -z "${CHECK_UPDATE:-}" ]]; then
+    if [[ -n "$state" ]] && [[ -z "${REINSTALL:-}" ]] && [[ -z "${FULL_REMOVE:-}" ]] && [[ -z "${SKIP_INSTALL:-}" ]] && [[ -z "${CHECK_UPDATE:-}" ]] && [[ -z "${DRY_RUN:-}" ]]; then
         return 0
     fi
     return 1
@@ -153,7 +217,10 @@ show_main_menu() {
             3) FULL_REMOVE_ALL=1; return 0 ;;
             4) SKIP_INSTALL=1; return 0 ;;
             5) CHECK_UPDATE=1; return 0 ;;
-            6) echo "Сервис: $service_name"; echo "Команды: systemctl status $service_name, journalctl -u $service_name -f"; continue ;;
+            6) echo "Сервис: $service_name"
+               echo "System: systemctl status $service_name ; journalctl -u $service_name -f"
+               echo "User:   systemctl --user status $service_name ; journalctl --user -u $service_name -f"
+               continue ;;
             7) exit 0 ;;
             *) echo "Неверный выбор" ;;
         esac
@@ -295,10 +362,11 @@ stage_confirm() {
 run_python_installer() {
     step "Запуск Python установщика..."
     
-    # Get service name (generate if new, load if existing)
+    # This clone's persisted service name; scripts/install.py has the final word
+    # (it may adopt the owned unit from disk if the saved value is stale).
     local service_name
     service_name=$(get_service_name)
-    info "Systemd service name: $service_name"
+    info "Service name from state: $service_name (final name is set by the installer)"
     
     # Bootstrap uv
     if command -v uv >/dev/null 2>&1; then
@@ -329,9 +397,10 @@ run_python_installer() {
     [[ -n "$INTERFACE_MODE" ]] && args+=(--interface-mode "$INTERFACE_MODE")
     [[ -n "$SYSTEMD_MODE" ]] && args+=(--systemd-mode "$SYSTEMD_MODE")
     [[ "$SYSTEMD_MODE" == "skip" ]] && args+=(--skip-systemd)
-    
-    # Pass service name
-    args+=(--service-name "$service_name")
+    [[ -n "${DRY_RUN:-}" ]] && args+=(--dry-run)
+
+    # The per-clone service name lives in .installer/state.json and is managed
+    # entirely by scripts/install.py; the shell never passes or invents it.
     
     # Pass service user info
     case "$SERVICE_USER_MODE" in
@@ -343,81 +412,90 @@ run_python_installer() {
     exec python3 "$SHIZU_ROOT/scripts/shizu_installer.py" "${args[@]}"
 }
 
+# Wipe this clone's install artifacts: systemd unit, venv, installer state, caches,
+# and the database. The database is archived, not deleted: recovery stays possible
+# through the encrypted backups in the backup chat (.restoredb) plus the recovery
+# key, and through the local archive as a fallback. Telegram session files
+# (shizu.session, telethon_sessions.*) and config.ini are never touched, so the
+# reinstall logs in silently from the existing session. The per-clone service
+# name is captured before the state wipe and restored, so the folder keeps its
+# identity.
+reinstall_cleanup() {
+    local saved_service
+    saved_service=$(get_service_name)
+
+    step "Переустановка: служба, venv, база данных и кэши сбрасываются (сессия Telegram и ключ восстановления сохраняются)..."
+    # Fail before touching anything else: a leftover unit would keep pointing at
+    # the venv we are about to delete.
+    if ! remove_owned_units; then
+        die "Не удалось удалить systemd-юнит этой папки. Удалите его вручную (команда выше) и повторите установку, либо запустите установщик с доступом к sudo."
+    fi
+
+    # Reset the database; keep the old copy as a local fallback archive
+    if [[ -f "$SHIZU_ROOT/db.json" ]]; then
+        mkdir -p "$SHIZU_ROOT/data"
+        local db_archive
+        db_archive="$SHIZU_ROOT/data/db.pre-reinstall-$(date +%s).json"
+        mv "$SHIZU_ROOT/db.json" "$db_archive"
+        ok "База данных сброшена. Старая копия: $db_archive"
+    else
+        info "База данных уже отсутствует"
+    fi
+
+    # The recovery key must survive: encrypted chat backups are unreadable without it
+    if [[ -f "$HOME/.config/shizu/backup.key" || -f "$SHIZU_ROOT/backup.key" ]]; then
+        ok "Ключ восстановления (backup.key) сохранён"
+    else
+        warn "Ключ восстановления не найден — старые шифрованные бэкапы восстановить будет нельзя"
+    fi
+
+    # Remove venv and installer (if exist)
+    if [[ -d "$SHIZU_ROOT/.venv" || -d "$SHIZU_ROOT/.installer" || -d "$SHIZU_ROOT/.venv.next" || -n "$(ls -A "$SHIZU_ROOT"/.venv.old.* 2>/dev/null)" ]]; then
+        rm -rf "$SHIZU_ROOT/.venv" "$SHIZU_ROOT/.installer" "$SHIZU_ROOT/.venv.next"
+        for old in "$SHIZU_ROOT"/.venv.old.*; do [[ -d "$old" ]] && rm -rf "$old"; done
+        ok "Виртуальные среды удалены"
+    else
+        info "Виртуальные среды уже удалены"
+    fi
+
+    # Remove caches (if exist)
+    if find . -type d -name "__pycache__" -print -quit 2>/dev/null | grep -q .; then
+        find . -type d -name "__pycache__" -exec rm -rf {} +
+        rm -rf .cache/ .ruff_cache
+        rm -f shizu.log* shizu.log.* .python pip-log.txt pip-delete-this-directory.txt
+        ok "Кэш удалён"
+    else
+        info "Кэш уже удалён"
+    fi
+
+    # Restore only the per-clone service name (a suffixed shizu_*.service)
+    if [[ "$saved_service" =~ ^shizu_.+\.service$ ]]; then
+        mkdir -p "$SHIZU_ROOT/.installer"
+        save_state "{\"service_name\":\"$saved_service\"}"
+        ok "Имя сервиса сохранено: $saved_service"
+    fi
+
+    info ""
+    info "Как вернуть базу после переустановки:"
+    info "  1. Shizu войдёт в Telegram по сохранённой сессии — вводить код не нужно."
+    info "  2. Найдите последний файл *.shizu-backup в вашем чате бэкапов."
+    info "  3. Ответьте на этот файл командой .restoredb — база восстановится"
+    info "     (для этого нужен сохранённый ключ backup.key)."
+    info "  Запасной вариант: вернуть архив из data/db.pre-reinstall-*.json в db.json вручную."
+}
+
 # Handle reinstall / update / remove
 handle_existing() {
     local service_name
     service_name=$(get_service_name)
     show_main_menu
-    
-    if [[ -n "${REINSTALL:-}" ]]; then
-        step "Переустановка (сессия Telegram сохраняется)..."
-        # Stop and disable the service before removal
-        run_sudo systemctl stop "$service_name" 2>/dev/null || true
-        run_sudo systemctl disable "$service_name" 2>/dev/null || true
-        timeout 5 systemctl --user stop "$service_name" 2>/dev/null || true
-        timeout 5 systemctl --user disable "$service_name" 2>/dev/null || true
 
-        # Remove venv and installer (if exist)
-        if [[ -d "$SHIZU_ROOT/.venv" || -d "$SHIZU_ROOT/.installer" || -d "$SHIZU_ROOT/.venv.next" || -n "$(ls -A "$SHIZU_ROOT"/.venv.old.* 2>/dev/null)" ]]; then
-            rm -rf "$SHIZU_ROOT/.venv" "$SHIZU_ROOT/.installer" "$SHIZU_ROOT/.venv.next"
-            for old in "$SHIZU_ROOT"/.venv.old.*; do [[ -d "$old" ]] && rm -rf "$old"; done
-            ok "Виртуальные среды удалены"
-        else
-            info "Виртуальные среды уже удалены"
-        fi
-
-        # Remove caches (if exist)
-        if find . -type d -name "__pycache__" -print -quit 2>/dev/null | grep -q .; then
-            find . -type d -name "__pycache__" -exec rm -rf {} +
-            rm -rf .cache/ .ruff_cache
-            rm -f shizu.log* shizu.log.* .python pip-log.txt pip-delete-this-directory.txt
-            ok "Кэш удалён"
-        else
-            info "Кэш уже удалён"
-        fi
-
-        # Remove systemd unit if exists
-        if [[ -f "/etc/systemd/system/$service_name" ]]; then
-            run_sudo rm -f "/etc/systemd/system/$service_name"
-            run_sudo systemctl daemon-reload 2>/dev/null || true
-            ok "Системный systemd сервис удалён"
-        else
-            info "Системный systemd сервис не найден"
-        fi
-        if [[ -f "$HOME/.config/systemd/user/$service_name" ]]; then
-            rm -f "$HOME/.config/systemd/user/$service_name"
-            timeout 5 systemctl --user daemon-reload 2>/dev/null || true
-            ok "Пользовательский systemd сервис удалён"
-        else
-            info "Пользовательский systemd сервис не найден"
-        fi
-
-        # Reset state but keep telegram session info
-        python3 -c "
-import json, os
-state_file = '$STATE_FILE'
-if os.path.exists(state_file):
-    with open(state_file) as f:
-        data = json.load(f)
-    # Keep telegram session related data
-    keep = {k: data[k] for k in ('telegram_session', 'api_id', 'api_hash') if k in data}
-    with open(state_file, 'w') as f:
-        json.dump(keep, f, indent=2)
-"
-        exec bash "$SHIZU_ROOT/install.sh"  # Restart installer
-        return
-    fi
-    
     if [[ -n "${FULL_REMOVE_KEEP_SESSION:-}" ]]; then
         step "Удаление всего (сессия Telegram сохраняется)..."
         read -rp "Точно удалить ВСЁ кроме сессии Telegram? [yes/NO]: " confirm
         [[ "$confirm" == "yes" ]] || die "Отменено"
 
-        # Stop and disable the service
-        run_sudo systemctl stop "$service_name" 2>/dev/null || true
-        run_sudo systemctl disable "$service_name" 2>/dev/null || true
-        timeout 5 systemctl --user stop "$service_name" 2>/dev/null || true
-        timeout 5 systemctl --user disable "$service_name" 2>/dev/null || true
+        remove_owned_units || warn "Часть юнитов не удалена (нужны права root). Выполните показанные команды вручную."
 
         # Remove venv and installer (if exist)
         if [[ -d "$SHIZU_ROOT/.venv" || -d "$SHIZU_ROOT/.installer" || -d "$SHIZU_ROOT/.venv.next" || -n "$(ls -A "$SHIZU_ROOT"/.venv.old.* 2>/dev/null)" ]]; then
@@ -434,22 +512,6 @@ if os.path.exists(state_file):
             ok "Конфигурация и данные удалены (включая db.json)"
         else
             info "Конфигурация уже удалена"
-        fi
-
-        # Remove systemd units (if exist)
-        if [[ -f "/etc/systemd/system/$service_name" ]]; then
-            run_sudo rm -f "/etc/systemd/system/$service_name"
-            run_sudo systemctl daemon-reload 2>/dev/null || true
-            ok "Системный systemd сервис удалён"
-        else
-            info "Системный systemd сервис не найден"
-        fi
-        if [[ -f "$HOME/.config/systemd/user/$service_name" ]]; then
-            rm -f "$HOME/.config/systemd/user/$service_name"
-            timeout 5 systemctl --user daemon-reload 2>/dev/null || true
-            ok "Пользовательский systemd сервис удалён"
-        else
-            info "Пользовательский systemd сервис не найден"
         fi
 
         # Remove installer (if exist)
@@ -479,11 +541,7 @@ if os.path.exists(state_file):
         read -rp "Точно удалить ВСЁ кроме исходного кода? [yes/NO]: " confirm
         [[ "$confirm" == "yes" ]] || die "Отменено"
 
-        # Stop and disable the service
-        run_sudo systemctl stop "$service_name" 2>/dev/null || true
-        run_sudo systemctl disable "$service_name" 2>/dev/null || true
-        timeout 5 systemctl --user stop "$service_name" 2>/dev/null || true
-        timeout 5 systemctl --user disable "$service_name" 2>/dev/null || true
+        remove_owned_units || warn "Часть юнитов не удалена (нужны права root). Выполните показанные команды вручную."
 
         # Remove venv and installer (if exist)
         if [[ -d "$SHIZU_ROOT/.venv" || -d "$SHIZU_ROOT/.installer" || -d "$SHIZU_ROOT/.venv.next" || -n "$(ls -A "$SHIZU_ROOT"/.venv.old.* 2>/dev/null)" ]]; then
@@ -510,21 +568,7 @@ if os.path.exists(state_file):
             info "Сессии Telegram уже удалены"
         fi
 
-        # Remove systemd units (if exist)
-        if [[ -f "/etc/systemd/system/$service_name" ]]; then
-            run_sudo rm -f "/etc/systemd/system/$service_name"
-            run_sudo systemctl daemon-reload 2>/dev/null || true
-            ok "Системный systemd сервис удалён"
-        else
-            info "Системный systemd сервис не найден"
-        fi
-        if [[ -f "$HOME/.config/systemd/user/$service_name" ]]; then
-            rm -f "$HOME/.config/systemd/user/$service_name"
-            timeout 5 systemctl --user daemon-reload 2>/dev/null || true
-            ok "Пользовательский systemd сервис удалён"
-        else
-            info "Пользовательский systemd сервис не найден"
-        fi
+        remove_owned_units || warn "Часть юнитов не удалена (нужны права root). Выполните показанные команды вручную."
 
         # Remove installer (if exist)
         if [[ -d "$SHIZU_ROOT/.installer" ]]; then
@@ -581,7 +625,13 @@ main() {
     if check_existing; then
         handle_existing
     fi
-    
+
+    # Menu option 1 or the --reinstall flag: wipe install artifacts first,
+    # keeping the Telegram session and this clone's service name.
+    if [[ -n "${REINSTALL:-}" ]]; then
+        reinstall_cleanup
+    fi
+
     # Fresh installation
     stage_user
     stage_python

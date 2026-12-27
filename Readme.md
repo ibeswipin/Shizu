@@ -56,9 +56,23 @@ are reused.
 Run it as your normal user. You need **Git** and **curl or wget**. If a dependency
 needs compilation, install your platform's build tools.
 
-On Linux with systemd, the installer can create a service that runs as your user.
-Service setup requires `sudo` and happens only after a successful login. An existing
-`shizu.service` is preserved; keep the checkout at the same path once installed.
+On Linux with systemd, the installer creates one service **per project clone**.
+The unit name carries a per-clone suffix — `shizu_<folder>_<suffix>.service` —
+generated once and recorded in that folder's `.installer/state.json`, so several
+Shizu clones (different users, different accounts) can run side by side on one
+server as independent services with independent logs
+(`journalctl -u shizu_<folder>_<suffix>.service`). The name is reused on every
+later run; if the state file is lost, the unit owned by that folder on disk is
+adopted back. Three run modes: a **system** service (starts on boot, requires
+sudo), a **user** service (starts on login; `sudo loginctl enable-linger $USER`
+keeps it running after logout and before login), or a **manual** detached process
+(`bash start.sh --bg`, a fallback with no boot start and no auto-restart). The
+Telegram login is a separate setup-only step: in the terminal for terminal setup,
+or inside the service for web setup — the web interface picks its own port as
+before (pin it with `--setup-port` if needed), the installer reads the setup link
+out of the journal, prints it and exits, leaving the shell free. The main bot
+process starts only after a successful login, and Ctrl+C in the installer never
+stops an installed service. Keep the checkout at the same path once installed.
 
 <details>
 <summary><b>Manual installation</b></summary>
@@ -82,9 +96,13 @@ python -m shizu
 | Command | Purpose |
 | --- | --- |
 | `bash install.sh --no-start` | Install dependencies without login or service setup |
-| `bash start.sh` | Run Shizu manually |
-| `sudo systemctl restart shizu` | Restart the Linux service |
-| `journalctl -u shizu -f` | Follow the service logs |
+| `bash install.sh --dry-run` | Show the exact install actions without changing the system |
+| `bash start.sh` | Run Shizu manually in the foreground |
+| `bash start.sh --bg` | Manual detached fallback (not a systemd service) |
+| `sudo systemctl restart shizu_<folder>_<suffix>.service` | Restart this clone's system service |
+| `journalctl -u shizu_<folder>_<suffix>.service -f` | Follow this clone's service logs |
+| `systemctl --user status shizu_<folder>_<suffix>.service` | Inspect a user-level service |
+| `cat .installer/state.json` | Show this clone's service name and settings |
 
 </details>
 
@@ -98,7 +116,7 @@ a localhost.run tunnel.
 3. Enter your **2FA password** if your account has one.
 4. Let Shizu create a bot, or provide the token for your own bot.
 
-After setup, Shizu restarts and posts its status in **Shizu-logs**.
+After setup, Shizu starts the main bot process and posts its status in **Shizu-logs**.
 Use `.help` in a regular chat or in **Shizu-Expiriments** to get started.
 
 | Startup flag | Purpose |

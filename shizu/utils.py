@@ -296,12 +296,19 @@ def parse_duration(text: str) -> int | None:
 
 
 def restart():
-    """Restart the bot"""
+    """Restart the bot, keeping the flags it was launched with.
+
+    Dropping them silently turned a service started as `python -u -m shizu
+    --no-web` back into the web-setup variant, so a later revoked session would
+    hunt for a browser instead of failing visibly in the journal. --setup-only
+    is excluded: a restart must never re-enter the one-shot login stage.
+    """
     with contextlib.suppress(Exception):
         SafeMode.stopped_cleanly(database.db)
     sys.stdout.flush()
     sys.stderr.flush()
-    os.execl(sys.executable, sys.executable, "-u", "-m", "shizu")
+    flags = [arg for arg in sys.argv[1:] if arg != "--setup-only"]
+    os.execl(sys.executable, sys.executable, "-u", "-m", "shizu", *flags)
 
 
 def get_args_raw(message: Message | str) -> str:

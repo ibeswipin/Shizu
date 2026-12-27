@@ -5,11 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import pwd
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -42,16 +40,6 @@ def log(msg: str) -> None:
 def die(msg: str) -> None:
     print(f"[shizu-installer] error: {msg}", file=sys.stderr, flush=True)
     sys.exit(1)
-
-
-def confirm(prompt: str, yes: bool, non_interactive: bool) -> bool:
-    if yes or non_interactive:
-        return True
-    try:
-        ans = input(f"{prompt} [y/N]: ").strip().lower()
-    except EOFError:
-        return False
-    return ans in ("y", "yes")
 
 
 def run(cmd: list[str], dry: bool = False, check: bool = True, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -232,7 +220,7 @@ def venv_version() -> str | None:
 
 
 def ensure_venv(ver: str, uv: str, rebuild: bool, dry: bool) -> str:
-    python = ensure_python(ver, uv, dry)
+    ensure_python(ver, uv, dry)
     current = venv_version()
 
     if VENV.exists() and not rebuild:
@@ -265,7 +253,7 @@ def ensure_venv(ver: str, uv: str, rebuild: bool, dry: bool) -> str:
 
 def install_deps(venv_py: str, dry: bool) -> None:
     run([venv_py, "-m", "pip", "install", "--upgrade", "pip"], dry=dry)
-    
+
     # Pre-clone and install kurigram with retries to avoid transient network failures
     kurigram_dir = CACHE_DIR / "kurigram"
     if not dry:
@@ -288,10 +276,10 @@ def install_deps(venv_py: str, dry: bool) -> None:
                     die(f"Failed to clone kurigram after {max_retries} attempts: {e}")
                 log(f"Clone failed, retrying in 5s... ({attempt}/{max_retries})")
                 time.sleep(5)
-        
+
         # Install kurigram from local clone
         run([venv_py, "-m", "pip", "install", "-e", str(kurigram_dir)], dry=dry)
-    
+
     # Temporarily modify pyproject.toml to use local kurigram
     pyproject_path = ROOT / "pyproject.toml"
     original_content = pyproject_path.read_text()
@@ -301,7 +289,7 @@ def install_deps(venv_py: str, dry: bool) -> None:
     )
     if not dry:
         pyproject_path.write_text(modified_content)
-    
+
     try:
         # Install main project
         run([venv_py, "-m", "pip", "install", "-e", str(ROOT)], dry=dry)
@@ -311,171 +299,6 @@ def install_deps(venv_py: str, dry: bool) -> None:
         # Restore original pyproject.toml
         if not dry:
             pyproject_path.write_text(original_content)
-
-
-UNIT_DESCRIPTION = "Description=Shizu Telegram userbot"
-
-
-def render_unit(user: str, group: str) -> str:
-    venv_py = VENV / "bin" / "python"
-    readonly = " ".join(
-        f'"{ROOT / relative}"' for relative in (
-            "shizu", "scripts", ".venv", "pyproject.toml", "start.sh", "install.sh"
-        )
-    )
-    return f"""[Unit]
-{UNIT_DESCRIPTION}
-Wants=network-online.target
-After=network-online.target
-StartLimitIntervalSec=120
-StartLimitBurst=5
-
-[Service]
-Type=simple
-User={user}
-Group={group}
-WorkingDirectory={ROOT}
-ExecStart={venv_py} -u -m shizu --no-web
-Environment=PYTHONUNBUFFERED=1
-Environment="PATH={venv_py.parent}:{os.defpath}"
-Restart=on-failure
-RestartSec=10
-TimeoutStopSec=30
-UMask=0077
-NoNewPrivileges=yes
-CapabilityBoundingSet=
-AmbientCapabilities=
-PrivateTmp=yes
-ProtectSystem=full
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectControlGroups=yes
-RestrictSUIDSGID=yes
-RestrictNamespaces=yes
-LockPersonality=yes
-RestrictRealtime=yes
-DevicePolicy=strict
-KeyringMode=private
-SystemCallFilter=@system-service @network-io @io-event @resources @basic-io @file-system
-SystemCallErrorNumber=EPERM
-ReadOnlyPaths={readonly}
-ReadOnlyPaths="{ROOT / '.installer'}"
-ReadWritePaths="{ROOT / '.git'}" "{ROOT / 'shizu' / 'modules'}"
-ReadOnlyPaths="{ROOT / 'shizu' / 'modules' / 'core'}"
-
-[Install]
-WantedBy=multi-user.target
-"""
-
-
-def systemd_available() -> bool:
-    return shutil.which("systemctl") is not None and os.path.exists("/etc/systemd/system")
-
-
-TERMINAL_SANDBOX_USER = "shizu-term"
-
-
-def ensure_terminal_sandbox(privileged: list[str], bot_user: str, dry: bool) -> None:
-    """Create the unprivileged user the terminal commands run as.
-
-    The bot's session, db.json and config.ini are 0600 owned by the service user,
-    so a command running as shizu-term cannot read them. The sudoers drop-in lets
-    only the bot user escalate to shizu-term, never the reverse. Without it the
-    terminal falls back to a systemd scope, which shares the bot's uid and relies
-    entirely on the whitelist and the egress governor.
-    """
-    if not privileged or bot_user == "root":
-        return
-    if dry:
-        log(f"(dry-run) would create {TERMINAL_SANDBOX_USER} and its sudoers drop-in")
-        return
-    try:
-        pwd.getpwnam(TERMINAL_SANDBOX_USER)
-    except KeyError:
-        run(
-            privileged
-            + [
-                "useradd",
-                "--system",
-                "--no-create-home",
-                "--shell",
-                "/usr/sbin/nologin",
-                "--home",
-                "/nonexistent",
-                TERMINAL_SANDBOX_USER,
-            ],
-            check=False,
-        )
-    drop_in = Path("/etc/sudoers.d") / f"{TERMINAL_SANDBOX_USER}-{bot_user}"
-    rule = (
-        f"# Shizu terminal sandbox: {bot_user} may run commands as {TERMINAL_SANDBOX_USER}.\n"
-        f"# The terminal module validates every command against a whitelist first.\n"
-        f"{bot_user} ALL=({TERMINAL_SANDBOX_USER}) NOPASSWD: ALL\n"
-    )
-    with tempfile.NamedTemporaryFile("w", suffix=".sudoers", delete=False) as handle:
-        handle.write(rule)
-        staged = Path(handle.name)
-    try:
-        run(privileged + ["install", "-m", "440", str(staged), str(drop_in)], check=False)
-        run(privileged + ["visudo", "-c", "-f", str(drop_in)], check=False)
-    finally:
-        staged.unlink(missing_ok=True)
-
-
-def install_systemd(user: str, group: str, dry: bool, privileged: list[str]) -> None:
-    if not systemd_available():
-        log("systemd not available; skipping unit install")
-        return
-    unit_name = "shizu.service"
-    unit_path = Path("/etc/systemd/system") / unit_name
-    if unit_path.exists():
-        log(f"{unit_path} already exists; not overwriting")
-        return
-    content = render_unit(user, group)
-    if dry:
-        log(f"(dry-run) would write {unit_path}")
-        return
-    tmp = Path(tempfile.gettempdir()) / unit_name
-    tmp.write_text(content)
-    if os.geteuid() == 0:
-        shutil.copy2(tmp, unit_path)
-    elif shutil.which("sudo"):
-        run(["sudo", "cp", str(tmp), str(unit_path)])
-    else:
-        log("sudo not available; skipping systemd unit install (run as root or with sudo)")
-        return
-    if shutil.which("systemctl"):
-        run(["sudo", "systemctl", "daemon-reload"], check=False) if os.geteuid() != 0 else run(["systemctl", "daemon-reload"], check=False)
-    ensure_terminal_sandbox(privileged, user, dry)
-    log(f"systemd unit file {unit_name} written (enabled/started by stage 2 login)")
-
-
-def ensure_user(name: str | None, create: str | None, yes: bool, non_interactive: bool, dry: bool, privileged: list[str], allow_root: bool = False) -> tuple[str, str]:
-    """Return (user, group) to run the service as."""
-    if name:
-        try:
-            rec = pwd.getpwnam(name)
-        except KeyError:
-            die(f"--service-user {name} does not exist")
-        return rec.pw_name, rec.pw_name or "users"
-    if create:
-        if not yes and not non_interactive and not confirm(f"Create system user '{create}' for the Shizu service?", yes, non_interactive):
-            die(f"--create-user {create} requires confirmation")
-        if dry:
-            log(f"(dry-run) would create system user {create}")
-            return create, create
-        try:
-            rec = pwd.getpwnam(create)
-            log(f"System user {create} already exists")
-        except KeyError:
-            run([*privileged, "useradd", "--system", "--create-home", "--shell", "/usr/sbin/nologin", create], check=False)
-            rec = pwd.getpwnam(create)
-        return rec.pw_name, rec.pw_name
-    # default: current user, but never root for the service unless --root
-    me = pwd.getpwuid(os.geteuid())
-    if me.pw_name == "root" and not allow_root:
-        die("Refusing to run the Shizu service as root. Use --root, --service-user or --create-user.")
-    return me.pw_name, me.pw_name
 
 
 def parse_args() -> argparse.Namespace:
@@ -501,8 +324,45 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--systemd-mode", choices=["system", "user", "manual", "skip"], help="systemd mode")
     p.add_argument("--service-user-mode", choices=["root", "current", "create"], help="service user mode")
     p.add_argument("--interface-mode", choices=["web", "terminal"], help="interface mode")
-    p.add_argument("--service-name", help="custom systemd service name (default: shizu_<5random>.service)")
+    p.add_argument(
+        "--service-name",
+        help="override the per-clone service name (default: shizu_<folder>_<suffix>.service, kept in .installer/state.json)",
+    )
+    p.add_argument("--setup-port", type=int, help="port for the web setup interface (default: 8080)")
     return p.parse_args()
+
+
+def owned_unit(path: Path) -> bool:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return "Description=Shizu Telegram userbot" in text and str(ROOT) in text
+
+
+def remove_owned_units() -> None:
+    """Stop, disable and remove only the Shizu units this project owns."""
+    for unit_dir, prefix, user_scope in (
+        (Path("/etc/systemd/system"), [] if os.geteuid() == 0 else (["sudo"] if shutil.which("sudo") else []), False),
+        (Path.home() / ".config" / "systemd" / "user", [], True),
+    ):
+        if not unit_dir.exists():
+            continue
+        flags = ["--user"] if user_scope else []
+        reload_needed = False
+        for unit in sorted(unit_dir.glob("shizu*.service")):
+            if not owned_unit(unit):
+                continue
+            subprocess.run([*prefix, "systemctl", *flags, "stop", unit.name], check=False)
+            subprocess.run([*prefix, "systemctl", *flags, "disable", unit.name], check=False)
+            if prefix:
+                subprocess.run([*prefix, "rm", "-f", str(unit)], check=False)
+            else:
+                unit.unlink(missing_ok=True)
+            reload_needed = True
+            log(f"removed owned unit {unit.name}")
+        if reload_needed:
+            subprocess.run([*prefix, "systemctl", *flags, "daemon-reload"], check=False)
 
 
 def main() -> int:
@@ -529,28 +389,17 @@ def main() -> int:
                         p.unlink(missing_ok=True)
             for old in ROOT.glob(".venv.old.*"):
                 shutil.rmtree(old, ignore_errors=True)
-            # Remove any shizu systemd units (old and new naming)
-            systemd_dir = Path("/etc/systemd/system")
-            for unit in systemd_dir.glob("shizu*.service"):
-                if os.geteuid() == 0:
-                    unit.unlink(missing_ok=True)
-                elif shutil.which("sudo"):
-                    run(["sudo", "rm", "-f", str(unit)], check=False)
-            # Also check user systemd
-            user_systemd = Path.home() / ".config" / "systemd" / "user"
-            if user_systemd.exists():
-                for unit in user_systemd.glob("shizu*.service"):
-                    unit.unlink(missing_ok=True)
-            log("Old systemd unit(s) removed.")
+            remove_owned_units()
             log("Old installation removed.")
         else:
-            log("(dry-run) would remove .venv, .installer, state.json, systemd unit and old venvs")
+            log("(dry-run) would remove .venv, .installer, state.json, owned systemd units and old venvs")
 
     state = load_state()
     uv = uv_bin()
-    INSTALLER_DIR.mkdir(parents=True, exist_ok=True)
-    PY_DIR.mkdir(parents=True, exist_ok=True)
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    if not args.dry_run:
+        INSTALLER_DIR.mkdir(parents=True, exist_ok=True)
+        PY_DIR.mkdir(parents=True, exist_ok=True)
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
     pythons = discover_pythons(uv)
     ver = choose_version(args, cfg, pythons, uv, args.dry_run)
@@ -562,15 +411,16 @@ def main() -> int:
     state.update({"python": ver, "venv": str(VENV), "installed_at": time.time()})
     save_state(state, args.dry_run)
 
-    privileged = [] if os.geteuid() == 0 or args.root else ["sudo"]
-
     do_start = not args.no_start
 
     if do_start:
-        log("Stage 1 complete. Starting Telegram login setup (stage 2)...")
+        log("Stage 1 complete. Handing over to stage 2 (Telegram setup + service install)...")
         stage2_args = [str(INSTALL_PY)]
         if args.no_web or args.interface_mode == "terminal":
             stage2_args.append("--no-web")
+            stage2_args.extend(["--interface-mode", "terminal"])
+        elif args.interface_mode:
+            stage2_args.extend(["--interface-mode", args.interface_mode])
         if args.root or args.service_user_mode == "root":
             stage2_args.append("--root")
         if args.service_user:
@@ -583,7 +433,15 @@ def main() -> int:
             stage2_args.append("--skip-systemd")
         if args.service_name:
             stage2_args.extend(["--service-name", args.service_name])
-        os.execv(venv_py, [venv_py] + stage2_args)
+        if args.setup_port:
+            stage2_args.extend(["--setup-port", str(args.setup_port)])
+        if args.dry_run:
+            stage2_args.append("--dry-run")
+        # Run stage 2 as a child and propagate its exit code. The installer never
+        # replaces itself with the bot process, so Ctrl+C cannot turn the
+        # installer into the foreground bot.
+        rc = subprocess.run([venv_py, *stage2_args], env=os.environ).returncode
+        return rc
 
     log("Stage 1 complete (--no-start). Dependencies installed. Run: bash start.sh")
     return 0

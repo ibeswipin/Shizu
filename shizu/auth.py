@@ -299,6 +299,14 @@ class Auth:
                     await web.wait_for_api_token_setup()
                     await web.wait_for_clients_setup()
 
+                    if args.setup_only:
+                        logging.info(
+                            "Account authorization completed. Shizu is ready to start."
+                        )
+                        await web.stop()
+                        if self.app.is_connected:
+                            await self.app.disconnect()
+                        sys.exit(0)
                     return utils.restart()
                 except (asyncio.CancelledError, KeyboardInterrupt):
                     logging.info("Web setup interrupted; stopping web and disconnecting...")
