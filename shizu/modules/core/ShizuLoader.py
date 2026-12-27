@@ -1124,7 +1124,9 @@ class Loader(loader.Module):
 
         utils.restart()
 
-    CORE_DIR = os.path.realpath("shizu")
+    # Resolved from the installed package, not the launch directory: starting
+    # Shizu from elsewhere used to make every `-c` core lookup miss.
+    CORE_DIR = os.path.realpath(utils.get_base_dir())
 
     def _source(self, module) -> bytes:
         mod = inspect.getmodule(module)

@@ -45,22 +45,31 @@ class ShizuLanguages(loader.Module):
             await utils.answer(message, self.strings("specify_lang"))
             return
 
-        if len(args) != 2:
+        # The code is one token of two letters; the old length check counted
+        # the whole raw argument, so "uzb" or "ru " were rejected by mistake.
+        codes = args.strip().lower().split()
+        if len(codes) != 1 or len(codes[0]) != 2 or not codes[0].isalpha():
             await utils.answer(message, self.strings("incorrect_language"))
             return
+        lang = codes[0]
 
         await message.answer(self.strings("downloading"))
-        mm = await app.download_media(reply, f"{args.lower()}.json")
+        mm = await app.download_media(reply, f"{lang}.json")
         check_dir = f"{utils.get_base_dir()}/langpacks"
         if not os.path.exists(check_dir):
-            os.mkdir(check_dir)
-        langpack_path = f"{utils.get_base_dir()}/langpacks/{args.lower()}.json"
+            os.makedirs(check_dir, exist_ok=True)
+        langpack_path = f"{check_dir}/{lang}.json"
         shutil.move(mm, langpack_path)
 
+        # _load_langpack is an lru_cache shared by every Translator instance,
+        # including the one behind self.strings. Without clearing it, a
+        # replaced pack stayed stale in cache and the bot kept the old strings
+        # until a restart.
+        translator.Translator._load_langpack.cache_clear()
         tr = translator.Translator(app, self.db)
         await tr.init()
         await message.answer(
-            self.strings("language_saved").format(self._flag(args.lower()))
+            self.strings("language_saved").format(self._flag(lang))
         )
 
     FLAGS = {"en": "🇬🇧", "ru": "🇷🇺", "uz": "🇺🇿"}

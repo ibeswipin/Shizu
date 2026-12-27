@@ -105,21 +105,28 @@ async def spawn(argv, *, wrapper=(), env=None, cwd: str = "", term: str = "dumb"
     return process, master
 
 
-def _terminal_gate(client, message) -> bool:
-    """Owner-only unless the owner opened the terminal to the permission system"""
+def _terminal_denial(client, message) -> str | None:
+    """Refusal key for the terminal wall, or None when the command may run.
+
+    Owner-only unless the owner opened the terminal to the permission system.
+    Returning the key instead of a bool lets every command answer the reason
+    instead of dying silently at a filter.
+    """
     db = getattr(loader, "_db", None)
     if db is None:
-        return True
+        return None
     if not db.get("shizu.terminal", "enabled", True):
-        return False
+        return "disabled"
     user = getattr(message, "from_user", None) or getattr(message, "sender_chat", None)
     if getattr(message, "outgoing", False) or getattr(user, "is_self", False):
-        return True
+        return None
     if not db.get("shizu.terminal", "owner_only", True):
-        return True
+        return None
     me = db.get("shizu.me", "me", None)
     owners = {me, *(db.get("shizu.me", "owners", []) or [])} - {None}
-    return getattr(user, "id", None) in owners
+    if getattr(user, "id", None) in owners:
+        return None
+    return "owner_only"
 
 
 @loader.module(name="ShizuTerminal", author="shizu")
@@ -145,6 +152,8 @@ class TerminalMod(loader.Module):
         "insecure_on": "⚠️ Insecure shell is ON: the line runs in a real shell, so the whitelist does not apply.",
         "web_not_running": "❌ Web terminal is not running",
         "web_disabled": "🛡 The web terminal is disabled. Set <code>ALLOW_WEBTERM</code> to expose an interactive login shell through a tunnel.",
+        "owner_only": "🛡 <b>Only the owner may use the terminal.</b> Grant it per command in the permissions module, or set <code>shizu.terminal.owner_only</code> to false if you mean it.",
+        "disabled": "🛡 <b>The terminal is disabled.</b> Set <code>shizu.terminal.enabled</code> to true to use it.",
     }
 
     def __init__(self):
@@ -349,9 +358,11 @@ class TerminalMod(loader.Module):
     # ----------------------------------------------------------------- commands
 
     @loader.command(aliases=["t"])
-    @loader.on(_terminal_gate)
     async def terminal(self, app: Client, message: types.Message):
         """<command> — run a whitelisted command in the sandbox"""
+        if (denial := _terminal_denial(app, message)) is not None:
+            return await message.answer(self.strings(denial))
+
         command = (message.get_args_raw() or "").strip()
         if not command:
             return await message.answer(self.strings("no_args"))
@@ -389,9 +400,11 @@ class TerminalMod(loader.Module):
             await message.answer(text)
 
     @loader.command(aliases=["yes"])
-    @loader.on(_terminal_gate)
     async def confirm_yes(self, app: Client, message: types.Message):
         """Confirm the mutating command you were asked about"""
+        if (denial := _terminal_denial(app, message)) is not None:
+            return await message.answer(self.strings(denial))
+
         key = self._confirm_key(message)
         if key not in self._pending:
             return await message.answer(self.strings("no_pending"))
@@ -400,9 +413,11 @@ class TerminalMod(loader.Module):
         return await message.answer(self.strings("confirm_executed"))
 
     @loader.command(aliases=["no"])
-    @loader.on(_terminal_gate)
     async def confirm_no(self, app: Client, message: types.Message):
         """Cancel the mutating command you were asked about"""
+        if (denial := _terminal_denial(app, message)) is not None:
+            return await message.answer(self.strings(denial))
+
         key = self._confirm_key(message)
         if key not in self._pending:
             return await message.answer(self.strings("no_pending"))
@@ -411,9 +426,11 @@ class TerminalMod(loader.Module):
         return await message.answer(self.strings("confirm_denied"))
 
     @loader.command()
-    @loader.on(_terminal_gate)
     async def tpolicy(self, app: Client, message: types.Message):
         """[<command>] — show the sandbox, or why a command is allowed or refused"""
+        if (denial := _terminal_denial(app, message)) is not None:
+            return await message.answer(self.strings(denial))
+
         command = (message.get_args_raw() or "").strip()
         wrapper, note = self._wrapper()
         if not command:
@@ -458,9 +475,11 @@ class TerminalMod(loader.Module):
     # ------------------------------------------------------------------ webterm
 
     @loader.command()
-    @loader.on(_terminal_gate)
     async def webterm(self, app: Client, message: types.Message):
         """Web terminal through a tunnel - <code>.webterm [stop]</code>"""
+        if (denial := _terminal_denial(app, message)) is not None:
+            return await message.answer(self.strings(denial))
+
         if (message.get_args_raw() or "").strip() == "stop":
             if not self._web:
                 return await message.answer(self.strings("web_not_running"))
@@ -512,7 +531,11 @@ class TerminalMod(loader.Module):
                 w["tunnel"].open_tunnel(w["runner"].addresses[0][1]), 30
             )
 
-        if not w.get("url") or w["url"].startswith("https://localhost"):
+        # open_tunnel never returns None: on a timeout it falls back to the
+        # loopback address, which is not reachable from outside and must be
+        # treated as a failed tunnel, not a working URL.
+        url = w.get("url")
+        if not url or url.startswith(("https://localhost", "http://127.0.0.1", "http://localhost")):
             if w["tunnel"].process:
                 w["tunnel"].process.kill()
             await w["runner"].cleanup()

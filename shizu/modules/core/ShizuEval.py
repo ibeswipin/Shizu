@@ -67,9 +67,13 @@ class EvaluatorMod(loader.Module):
     }
 
     @loader.command(aliases=["e"])
-    @loader.on(_eval_gate)
     async def eval(self, app: Client, message: types.Message):
         """Execute Python code. Usage: e [--lang python|html|curl|...] <code>"""
+        # The owner wall is enforced here rather than with @loader.on so a
+        # granted non-owner gets the documented refusal instead of silence.
+        if not _eval_gate(app, message):
+            return await message.answer(self.strings("owner_only"))
+
         args = message.get_args_raw()
 
         owner = self._is_owner(message)
@@ -104,12 +108,13 @@ class EvaluatorMod(loader.Module):
             )
         except Exception:
             item = logger.CustomException.from_exc_info(*sys.exc_info())
+            lines = item.full_stack.splitlines()
             exc = (
                 "\n\n"
-                + "\n".join(item.full_stack.splitlines()[:-1])
+                + "\n".join(lines[:-1])
                 + "\n\n"
                 + "😵 "
-                + item.full_stack.splitlines()[-1]
+                + (lines[-1] if lines else item.message)
             )
             exc = await self.censor(app, exc)
             return await message.answer(

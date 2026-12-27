@@ -262,14 +262,17 @@ class ShizuSettings(loader.Module):
             return
 
         from_users = set()
-        args = utils.get_args(message)
+        # get_args returns a single string; iterating it walked one character
+        # at a time, so every get_users() call failed and the purge silently
+        # ignored the user filter and deleted the whole range.
+        args = (utils.get_args_raw(message) or "").split()
 
         for arg in args:
             try:
                 user = await app.get_users(arg)
                 if isinstance(user, types.User):
                     from_users.add(user.id)
-            except (ValueError, Exception):
+            except Exception:
                 pass
 
         messages = []

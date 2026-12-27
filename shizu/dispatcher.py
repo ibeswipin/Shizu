@@ -306,12 +306,8 @@ class DispatcherManager(BaseDispatcherManager):
         command_name: str | None = None,
     ) -> bool:
         """Apply custom filters, permissions and incoming-command rate limits."""
-        if custom_filter := self._flag(handler, "_filters"):
-            accepted = custom_filter(app, message)
-            if inspect.isawaitable(accepted):
-                accepted = await accepted
-            if not accepted:
-                return False
+        if not await self._custom_filter_accept(handler, app, message):
+            return False
 
         if not await self.security.check(message, handler, command_name, app):
             return False
@@ -324,6 +320,38 @@ class DispatcherManager(BaseDispatcherManager):
         ):
             return False
         return True
+
+    async def _custom_filter_accept(self, func, client, message) -> bool:
+        """Run a ``@loader.on`` gate; the filter protocol may raise, and a
+        raising gate must never silence the command"""
+        custom_filter = self._flag(func, "_filters")
+        if not custom_filter:
+            return True
+        accepted = custom_filter(client, message)
+        if inspect.isawaitable(accepted):
+            accepted = await accepted
+        return bool(accepted)
+
+    def _failure_texts(self, prefix, command) -> tuple[str, str]:
+        """(log-chat text, chat text) for the exception being handled.
+
+        The traceback is HTML-escaped and stripped of custom emoji: a raw
+        traceback may contain ``<``/``>`` (generics, comparisons) that break
+        Telegram's HTML parser, and an ``<emoji>`` tag the account cannot use
+        fails the whole answer with ``DOCUMENT_INVALID``.
+        """
+        item = lo.CustomException.from_exc_info(*sys.exc_info())
+        exc = item.message + "\n\n" + item.full_stack
+        trace = utils.escape_html(
+            traceback.format_exc().replace(
+                "Traceback (most recent call last):\n", ""
+            )
+        )
+        label = utils.escape_html(f"{prefix}{command}")
+        return (
+            f"⛳️ <b>Command <code>{label}</code> failed with error:</b>\n\n{exc}\n",
+            f"🥶 <b>Command <code>{label}</code> failed with error:</b>\n\n<code>{trace}</code>\n",
+        )
 
     async def load(self) -> bool:
         """Loads dispatcher"""
@@ -358,42 +386,44 @@ class DispatcherManager(BaseDispatcherManager):
         command_lower = command.lower()
         func = self.modules.command_handlers.get(command_lower)
 
-        if not func or not BeSafe.allow_handler(func, message):
+        if not func or self._is_telethon_handler(func):
             return
 
-        if self._is_telethon_handler(func):
-            return
-
-        if utils.requires_premium(func) and not await utils.refresh_premium(
-            self.modules
-        ):
-            return
-
-        if not self._filters_accept(func, message, "tags", "tag_values"):
-            return
-
-        if not await self._check_filters(func, app, message, command_lower):
-            return
-
+        # Every gate below may raise (a broken custom filter, a failing
+        # permission lookup, BeSafe internals). An exception escaping this
+        # coroutine is swallowed by Pyrogram's handler loop, so the user sees
+        # nothing. Keep the gates inside the guarded block and report to chat.
         try:
+            if not BeSafe.allow_handler(func, message):
+                return message
+
+            if utils.requires_premium(func) and not await utils.refresh_premium(
+                self.modules
+            ):
+                return message
+
+            if not self._filters_accept(func, message, "tags", "tag_values"):
+                return message
+
+            if not await self._check_filters(func, app, message, command_lower):
+                return message
+
             with profiler.measure(func, "command"):
                 await func(app, message)
-            await app.read_chat_history(message.chat.id)
-
         except Exception:
-            item = lo.CustomException.from_exc_info(*sys.exc_info())
-            exc = item.message + "\n\n" + item.full_stack
-            trace = traceback.format_exc().replace(
-                "Traceback (most recent call last):\n", ""
-            )
-
-            log_message = f"⛳️ <b>Command <code>{prefix}{command}</code> failed with error:</b>\n\n{exc}\n"
-            await self._log_failure(
-                app.inline_bot, func, f"{prefix}{command}", log_message
-            )
+            log_message, answer_message = self._failure_texts(prefix, command)
             with contextlib.suppress(Exception):
-                answer_message = f"<emoji id=5372892693024218813>🥶</emoji> <b>Command <code>{prefix}{command}</code> failed with error:</b>\n\n<code>{trace}</code>\n"
+                await self._log_failure(
+                    app.inline_bot, func, f"{prefix}{command}", log_message
+                )
+            with contextlib.suppress(Exception):
                 await message.answer(answer_message)
+            return message
+
+        # A failed read receipt must not turn a successful command into a
+        # reported error, so it is kept out of the guarded block.
+        with contextlib.suppress(Exception):
+            await app.read_chat_history(message.chat.id)
 
         return message
 
@@ -592,6 +622,19 @@ class TelethonDispatcherManager(BaseDispatcherManager):
         ):
             return
         if not self._filters_accept(func, message, "tags", "tag_values"):
+            return
+        try:
+            if not await self._custom_filter_accept(func, self.client, message):
+                return
+        except Exception:
+            logger.exception("Custom filter for %s%s failed", prefix, command)
+            trace = utils.escape_html(traceback.format_exc(limit=-5))
+            with contextlib.suppress(Exception):
+                await utils.answer(
+                    message,
+                    f"🥶 <b>Command <code>{utils.escape_html(prefix + command)}</code>"
+                    f" failed with error:</b>\n\n<code>{trace}</code>",
+                )
             return
         if not await self.security.check(message, func, command, self.client):
             return
