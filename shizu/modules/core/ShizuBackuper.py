@@ -18,7 +18,7 @@
 import time
 from datetime import datetime
 
-from aiogram.types import BufferedInputFile
+from aiogram.types import InputFile
 from pyrogram import Client, enums, types
 
 from shizu import loader, utils
@@ -54,7 +54,7 @@ class BackupMod(loader.Module):
     async def _send_backup(self, app: Client, caption_key: str = "backup") -> None:
         data = self.backups.encrypt(self.db, self.me.id)
         name = f"shizu-{datetime.now().strftime('%d-%m-%Y-%H-%M')}.shizu-backup"
-        document = BufferedInputFile(data, filename=name)
+        document = InputFile(data, filename=name)
         chat = self.db.get("shizu.chat", "backup")
         await utils.ensure_bot_in_chat(app, chat)
         await app.inline_bot.send_document(
