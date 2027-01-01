@@ -73,7 +73,6 @@ Thumbs.db
 shizu/modules/
 !shizu/modules/__init__.py
 !shizu/modules/core/
-shizu/modules/core/
 !shizu/modules/core/*.py
 
 # Keep script files tracked

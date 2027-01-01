@@ -105,7 +105,7 @@ async def spawn(argv, *, wrapper=(), env=None, cwd: str = "", term: str = "dumb"
     return process, master
 
 
-def _terminal_denial(client, message) -> str | None:
+def _terminal_denial(client, message, owner_only: bool = True) -> str | None:
     """Refusal key for the terminal wall, or None when the command may run.
 
     Owner-only unless the owner opened the terminal to the permission system.
@@ -121,6 +121,8 @@ def _terminal_denial(client, message) -> str | None:
     if getattr(message, "outgoing", False) or getattr(user, "is_self", False):
         return None
     if not db.get("shizu.terminal", "owner_only", True):
+        return None
+    if not owner_only:
         return None
     me = db.get("shizu.me", "me", None)
     owners = {me, *(db.get("shizu.me", "owners", []) or [])} - {None}
@@ -360,7 +362,7 @@ class TerminalMod(loader.Module):
     @loader.command(aliases=["t"])
     async def terminal(self, app: Client, message: types.Message):
         """<command> — run a whitelisted command in the sandbox"""
-        if (denial := _terminal_denial(app, message)) is not None:
+        if (denial := _terminal_denial(app, message, self.config.get("OWNER_ONLY", True))) is not None:
             return await message.answer(self.strings(denial))
 
         command = (message.get_args_raw() or "").strip()
@@ -402,7 +404,7 @@ class TerminalMod(loader.Module):
     @loader.command(aliases=["yes"])
     async def confirm_yes(self, app: Client, message: types.Message):
         """Confirm the mutating command you were asked about"""
-        if (denial := _terminal_denial(app, message)) is not None:
+        if (denial := _terminal_denial(app, message, self.config.get("OWNER_ONLY", True))) is not None:
             return await message.answer(self.strings(denial))
 
         key = self._confirm_key(message)
@@ -415,7 +417,7 @@ class TerminalMod(loader.Module):
     @loader.command(aliases=["no"])
     async def confirm_no(self, app: Client, message: types.Message):
         """Cancel the mutating command you were asked about"""
-        if (denial := _terminal_denial(app, message)) is not None:
+        if (denial := _terminal_denial(app, message, self.config.get("OWNER_ONLY", True))) is not None:
             return await message.answer(self.strings(denial))
 
         key = self._confirm_key(message)
@@ -428,7 +430,7 @@ class TerminalMod(loader.Module):
     @loader.command()
     async def tpolicy(self, app: Client, message: types.Message):
         """[<command>] — show the sandbox, or why a command is allowed or refused"""
-        if (denial := _terminal_denial(app, message)) is not None:
+        if (denial := _terminal_denial(app, message, self.config.get("OWNER_ONLY", True))) is not None:
             return await message.answer(self.strings(denial))
 
         command = (message.get_args_raw() or "").strip()
@@ -477,7 +479,7 @@ class TerminalMod(loader.Module):
     @loader.command()
     async def webterm(self, app: Client, message: types.Message):
         """Web terminal through a tunnel - <code>.webterm [stop]</code>"""
-        if (denial := _terminal_denial(app, message)) is not None:
+        if (denial := _terminal_denial(app, message, self.config.get("OWNER_ONLY", True))) is not None:
             return await message.answer(self.strings(denial))
 
         if (message.get_args_raw() or "").strip() == "stop":
