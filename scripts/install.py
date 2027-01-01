@@ -406,7 +406,6 @@ def render_unit(
     )
     rw_paths = [
         unit_quote(ROOT / "data"),
-        unit_quote(ROOT / ".git"),
         unit_quote(ROOT / "shizu" / "modules"),
     ]
     if service_home and service_home not in ("/nonexistent", "/"):
