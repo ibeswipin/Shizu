@@ -49,6 +49,39 @@ logger = logging.getLogger(__name__)
 
 SERVICE_CHAT = utils.TELEGRAM_SERVICE_CHAT
 
+# RPC requests that destroy the account, sessions or the owner's identity.
+# Matched by class name suffix on any object reachable through a facade, so a
+# module cannot smuggle one through a wrapper or a re-export.
+DANGEROUS_TL_REQUESTS = frozenset(
+    {
+        "DeleteAccountRequest",
+        "ResetAuthorizationsRequest",
+        "TerminateSessionRequest",
+        "TerminateAllOtherSessionsRequest",
+        "LogOutRequest",
+        "UpdateUsernameRequest",
+        "UpdateProfileRequest",
+        "EditBannedRightsRequest",
+        "EditBannedRights",
+        "ChangePhoneRequest",
+        "CheckPhoneRequest",
+        "SendChangePhoneCodeRequest",
+        "SendCodeRequest",
+        "ImportAuthorizationRequest",
+        "ExportAuthorizationRequest",
+        "SaveDeepLinkInfoRequest",
+        "UpdateNotifySettingsRequest",
+        "TogglePeerSettingsRequest",
+        "ToggleNoForwardsRequest",
+        "GetPasswordRequest",
+        "CheckPasswordRequest",
+        "GetTmpPasswordParamsRequest",
+        "GetTmpPasswordRequest",
+        "RecoverPasswordRequest",
+        "UpdateDeviceLockedRequest",
+    }
+)
+
 
 class ChatPolicy:
     """Which peers a wrapped client may talk to. Re-read from the DB each time."""
@@ -149,6 +182,12 @@ class SafeClient:
         }
     )
 
+    # Attributes that must never resolve through normal lookup: the raw client
+    # is the session itself and __dict__ would hand it over, so __getattribute__
+    # refuses them all. The methods of this class read the hidden names through
+    # object.__getattribute__, which no caller outside can redirect.
+    _HIDDEN = frozenset({"_client", "_policy", "_tl", "_name", "__dict__"})
+
     def __init__(
         self, client, policy: ChatPolicy | None = None, *, name: str = "caller"
     ):
@@ -163,25 +202,44 @@ class SafeClient:
         object.__setattr__(self, "_tl", None)
         object.__setattr__(self, "denied_attributes", [])
 
+    def __getattribute__(self, name: str):
+        if name in SafeClient._HIDDEN:
+            # Recorded by __getattr__ below, exactly like any other denied
+            # probe: hasattr(safe, "_client") stays False with no oracle.
+            raise AttributeError(f"'SafeClient' object has no attribute {name!r}")
+        return object.__getattribute__(self, name)
+
     def __repr__(self) -> str:
-        return f"<SafeClient for {self._name}>"
+        return f"<SafeClient for {object.__getattribute__(self, '_name')}>"
 
     def __getattr__(self, name: str):
+        # Block dangerous account-destroying RPC requests
+        if name in DANGEROUS_TL_REQUESTS:
+            raise SecurityError(
+                f"Access denied: {name} is a destructive account RPC "
+                f"(caller={object.__getattribute__(self, '_name')!r})"
+            )
         # Only reached for names that are not real methods or properties, so the
         # session, storage, raw invoke, downloads and the Telethon bridge are
         # unreachable by construction. String games cannot recover them.
+        state = object.__getattribute__(self, "__dict__")
         if name == "tl":
-            tl = self.__dict__.get("_tl")
-            if tl is not None:
-                return tl
-        record = self.__dict__.get("denied_attributes")
+            # None when there is no Telethon bridge: wrap() sets _tl=None
+            # deliberately, and namespace_for hands the value to exec'd code.
+            return state.get("_tl")
+        record = state.get("denied_attributes")
         if record is not None and name not in record:
             record.append(name)
             if len(record) > 64:
                 del record[:-64]
-            logger.warning("%s tried to reach Client.%s", self._name, name)
+            logger.warning(
+                "%s tried to reach Client.%s",
+                object.__getattribute__(self, "_name"),
+                name,
+            )
         raise AttributeError(
-            f"'SafeClient' object for {self._name} has no attribute {name!r}"
+            f"'SafeClient' object for {object.__getattribute__(self, '_name')} "
+            f"has no attribute {name!r}"
         )
 
     @property
@@ -204,16 +262,17 @@ class SafeClient:
     @property
     def db(self):
         """The caller's own database view, never the raw credential store"""
-        return self._policy.db
+        return object.__getattribute__(self, "_policy").db
 
     @property
     def me(self) -> int | None:
-        return self._policy.resolve_me()
+        return object.__getattribute__(self, "_policy").resolve_me()
 
     def _check(self, chat, op: str) -> None:
+        policy = object.__getattribute__(self, "_policy")
         value = _chat_id_of(chat)
         if value == "me":
-            value = self._policy.resolve_me()
+            value = policy.resolve_me()
         if isinstance(value, str) and value not in ("me",):
             # A username or phone number cannot be verified against the policy
             # without a network round trip, so it is refused: the login chat and
@@ -221,50 +280,60 @@ class SafeClient:
             raise SecurityError(
                 f"Access denied: {op} needs a numeric chat id, {value!r} is unverifiable"
             )
-        self._policy.check(value)
+        policy.check(value)
 
     async def send_message(self, chat_id, text, **kwargs):
         self._check(chat_id, "send_message")
-        return await self._client.send_message(chat_id, text, **kwargs)
+        return await object.__getattribute__(self, "_client").send_message(
+            chat_id, text, **kwargs
+        )
 
     async def edit_message_text(self, chat_id, message_id, text=None, **kwargs):
         self._check(chat_id, "edit_message_text")
-        return await self._client.edit_message_text(chat_id, message_id, text, **kwargs)
+        return await object.__getattribute__(
+            self, "_client"
+        ).edit_message_text(chat_id, message_id, text, **kwargs)
 
     async def delete_messages(self, chat_id, message_ids=None, **kwargs):
         self._check(chat_id, "delete_messages")
-        return await self._client.delete_messages(chat_id, message_ids, **kwargs)
+        return await object.__getattribute__(self, "_client").delete_messages(
+            chat_id, message_ids, **kwargs
+        )
 
     async def forward_messages(self, chat_id, from_chat_id, message_ids, **kwargs):
         # Both ends matter: forwarding a login code out of 777000 is precisely
         # the leak this facade exists to stop.
         self._check(chat_id, "forward_messages")
         self._check(from_chat_id, "forward_messages")
-        return await self._client.forward_messages(
+        return await object.__getattribute__(self, "_client").forward_messages(
             chat_id, from_chat_id, message_ids, **kwargs
         )
 
     async def copy_message(self, chat_id, from_chat_id, message_id, **kwargs):
         self._check(chat_id, "copy_message")
         self._check(from_chat_id, "copy_message")
-        return await self._client.copy_message(
+        return await object.__getattribute__(self, "_client").copy_message(
             chat_id, from_chat_id, message_id, **kwargs
         )
 
     async def get_me(self):
-        return await self._client.get_me()
+        return await object.__getattribute__(self, "_client").get_me()
 
     async def get_chat(self, chat_id):
         self._check(chat_id, "get_chat")
-        return await self._client.get_chat(chat_id)
+        return await object.__getattribute__(self, "_client").get_chat(chat_id)
 
     async def read_chat_history(self, chat_id, max_id=0):
         self._check(chat_id, "read_chat_history")
-        return await self._client.read_chat_history(chat_id, max_id)
+        return await object.__getattribute__(self, "_client").read_chat_history(
+            chat_id, max_id
+        )
 
     async def get_messages(self, chat_id, message_ids=None, **kwargs):
         self._check(chat_id, "get_messages")
-        result = await self._client.get_messages(chat_id, message_ids, **kwargs)
+        result = await object.__getattribute__(self, "_client").get_messages(
+            chat_id, message_ids, **kwargs
+        )
         return self._filtered(result)
 
     def _filtered(self, result):
@@ -280,7 +349,7 @@ class SafeClient:
                 logger.warning(
                     "SafeClient hid %s sensitive message(s) from %s",
                     len(items) - len(kept),
-                    self._name,
+                    object.__getattribute__(self, "_name"),
                 )
             return kept
         if BeSafe.contains_sensitive(result):
@@ -291,13 +360,15 @@ class SafeClient:
         """Filtered dialog listing: protected peers never appear in it"""
         from shizu.besafe import BeSafe
 
-        async for dialog in self._client.get_dialogs(*args, **kwargs):
+        policy = object.__getattribute__(self, "_policy")
+        client = object.__getattribute__(self, "_client")
+        async for dialog in client.get_dialogs(*args, **kwargs):
             peer = getattr(dialog, "chat", dialog)
             value = _chat_id_of(peer)
             if value == "me":
-                value = self._policy.resolve_me()
+                value = policy.resolve_me()
             try:
-                self._policy.check(value)
+                policy.check(value)
             except SecurityError:
                 continue
             if BeSafe.contains_sensitive(peer):
@@ -312,7 +383,8 @@ class SafeClient:
 def _make_sender(name: str):
     async def sender(self, chat_id, *args, **kwargs):
         self._check(chat_id, name)
-        return await getattr(self._client, name)(chat_id, *args, **kwargs)
+        client = object.__getattribute__(self, "_client")
+        return await getattr(client, name)(chat_id, *args, **kwargs)
 
     sender.__name__ = name
     sender.__qualname__ = f"SafeClient.{name}"
@@ -326,24 +398,43 @@ for _name in SafeClient.SENDERS:
 class SafeTelethon:
     """The same wall for the Telethon bridge, which otherwise exposes StringSession"""
 
+    # Mirrors SafeClient._HIDDEN: the wrapped TelegramClient is the session.
+    _HIDDEN = frozenset({"_client", "_policy", "_name", "__dict__"})
+
     def __init__(self, client, policy: ChatPolicy, *, name: str = "caller"):
         object.__setattr__(self, "_client", client)
         object.__setattr__(self, "_policy", policy)
         object.__setattr__(self, "_name", name)
         object.__setattr__(self, "denied_attributes", [])
 
+    def __getattribute__(self, name: str):
+        if name in SafeTelethon._HIDDEN:
+            raise AttributeError(f"'SafeTelethon' object has no attribute {name!r}")
+        return object.__getattribute__(self, name)
+
     def __repr__(self) -> str:
-        return f"<SafeTelethon for {self._name}>"
+        return f"<SafeTelethon for {object.__getattribute__(self, '_name')}>"
 
     def __getattr__(self, name: str):
-        record = self.__dict__.get("denied_attributes")
+        # Block dangerous account-destroying RPC requests
+        if name in DANGEROUS_TL_REQUESTS:
+            raise SecurityError(
+                f"Access denied: {name} is a destructive account RPC "
+                f"(caller={object.__getattribute__(self, '_name')!r})"
+            )
+        record = object.__getattribute__(self, "__dict__").get("denied_attributes")
         if record is not None and name not in record:
             record.append(name)
             if len(record) > 64:
                 del record[:-64]
-            logger.warning("%s tried to reach TelegramClient.%s", self._name, name)
+            logger.warning(
+                "%s tried to reach TelegramClient.%s",
+                object.__getattribute__(self, "_name"),
+                name,
+            )
         raise AttributeError(
-            f"'SafeTelethon' object for {self._name} has no attribute {name!r}"
+            f"'SafeTelethon' object for {object.__getattribute__(self, '_name')} "
+            f"has no attribute {name!r}"
         )
 
     def _check(self, entity) -> None:
@@ -351,6 +442,7 @@ class SafeTelethon:
             from telethon.tl import types as tl_types
         except ImportError:
             return
+        policy = object.__getattribute__(self, "_policy")
         peer = None
         if isinstance(entity, int):
             peer = entity
@@ -363,22 +455,26 @@ class SafeTelethon:
         elif entity is not None:
             peer = _chat_id_of(entity)
             if peer == "me":
-                peer = self._policy.resolve_me()
+                peer = policy.resolve_me()
         if isinstance(peer, str):
             raise SecurityError(
                 "Access denied: Telethon needs a peer id, a username is unverifiable"
             )
-        self._policy.check(peer)
+        policy.check(peer)
 
     async def send_message(self, entity, message=None, **kwargs):
         self._check(entity)
-        return await self._client.send_message(entity, message, **kwargs)
+        return await object.__getattribute__(self, "_client").send_message(
+            entity, message, **kwargs
+        )
 
     async def get_messages(self, entity, *args, **kwargs):
         self._check(entity)
         from shizu.besafe import BeSafe
 
-        result = await self._client.get_messages(entity, *args, **kwargs)
+        result = await object.__getattribute__(self, "_client").get_messages(
+            entity, *args, **kwargs
+        )
         if isinstance(result, (list, tuple)):
             return [item for item in result if not BeSafe.contains_sensitive(item)]
         if BeSafe.contains_sensitive(result):
@@ -387,10 +483,12 @@ class SafeTelethon:
 
     async def delete_messages(self, entity, *args, **kwargs):
         self._check(entity)
-        return await self._client.delete_messages(entity, *args, **kwargs)
+        return await object.__getattribute__(self, "_client").delete_messages(
+            entity, *args, **kwargs
+        )
 
     async def get_me(self):
-        return await self._client.get_me()
+        return await object.__getattribute__(self, "_client").get_me()
 
 
 def wrap(client, *, name: str = "module", allow_service_chats=False):

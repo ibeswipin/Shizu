@@ -161,7 +161,7 @@ class InformationMod(loader.Module):
                     f"<tr><td>{self._label('label_bot')}</td><td>"
                     f'<a href="https://t.me/{username}">@{username}</a></td></tr>'
                 )
-            content = f"<h2>{logo} Shizu — {mention}</h2><table bordered>{cells}</table>"
+            content = f"<h2>{logo} — {mention}</h2><table bordered>{cells}</table>"
 
         markup = f"<blockquote>{content}</blockquote>"
         media = None

@@ -122,6 +122,35 @@ class BaseDispatcherManager:
             )
         return True
 
+    def _is_owner_message(self, message) -> bool:
+        """The owner's own message, on either client"""
+        if getattr(message, "outgoing", False) or getattr(message, "out", False):
+            return True
+        sender = getattr(message, "from_user", None) or getattr(message, "sender", None)
+        return bool(getattr(sender, "is_self", False))
+
+    def _is_saved_command(self, message) -> bool:
+        """The owner's own message in their Saved Messages.
+
+        Saved Messages is protected, but it is also where the owner types
+        commands to the bot, so such a message must reach command dispatch.
+        Everything else in protected chats stays blocked, and even a saved
+        command never reaches the watchers: plugin code must not see the
+        content of protected peers.
+        """
+        db = getattr(self.modules, "_db", None)
+        chat_id = getattr(message, "chat_id", None)
+        if chat_id is None:
+            chat_id = getattr(getattr(message, "chat", None), "id", None)
+        if chat_id is None:
+            return False
+        me = None
+        with contextlib.suppress(Exception):
+            me = db.get("shizu.me", "me", None) if db is not None else None
+        if not me or chat_id != me or utils.is_system_chat(chat_id, db):
+            return False
+        return self._is_owner_message(message)
+
     @staticmethod
     def _report_watcher_error(watcher, error: Exception) -> None:
         module = getattr(watcher, "__self__", None)
@@ -368,7 +397,13 @@ class DispatcherManager(BaseDispatcherManager):
     ) -> types.Message:
         """Handle message"""
         if await self._protect_service_chat(message):
-            return
+            # Saved Messages is protected, but it is also the owner's command
+            # line: their own messages still dispatch, while watchers and
+            # plugins never see the content of protected peers.
+            if not self._is_saved_command(message):
+                return
+            magics.bind(message, app)
+            return await self._dispatch_command(app, message)
 
         # Bind the v2 helper surface before watchers run: in v2 watchers and
         # command handlers received the same class-patched Message, so a watcher
@@ -377,7 +412,12 @@ class DispatcherManager(BaseDispatcherManager):
         # what makes `message = await message.answer(...)` chains edit in place.
         magics.bind(message, app)
         await self._handle_watchers(app, message)
+        return await self._dispatch_command(app, message)
 
+    async def _dispatch_command(
+        self, app: Client, message: types.Message
+    ) -> types.Message:
+        """Run the command a message names, after every permission gate"""
         prefix, command, args = utils.get_full_command(message)
         if not (command or args):
             return
@@ -588,6 +628,12 @@ class TelethonDispatcherManager(BaseDispatcherManager):
 
     async def _on_new(self, event):
         if await self._protect_service_chat(event.message):
+            # Same exception as the Pyrogram side: the owner's own commands in
+            # Saved Messages dispatch, everything else in protected chats is
+            # dropped and no watcher ever runs on it.
+            if not self._is_saved_command(event.message):
+                return
+            await self._handle_command(event)
             return
         await self._handle_watchers(event.message)
         await self._handle_command(event)
@@ -601,7 +647,9 @@ class TelethonDispatcherManager(BaseDispatcherManager):
 
     async def _handle_command(self, event):
         message = event.message
-        if await self._protect_service_chat(message):
+        if await self._protect_service_chat(message) and not self._is_saved_command(
+            message
+        ):
             return
         prefix, command = self._parse(message.raw_text or "")
         if not command:

@@ -252,45 +252,73 @@ stage_user() {
     ok "Пользователь: $SERVICE_USER (режим: $SERVICE_USER_MODE)"
 }
 
-# Create shizu-term user and sudoers rule for terminal sandboxing
+# Create shizu-term user and a sudoers rule for terminal sandboxing.
+#
+# The sandbox runs commands as $term_user via "sudo -n -u $term_user" from the
+# bot's service user, so the only right that must ever be granted is the
+# service user running commands AS $term_user. Granting anything to $term_user
+# itself would hand every sandboxed command a path to root, because that user
+# executes untrusted commands by design.
 create_term_user() {
     local term_user="shizu-term"
-    
-    step "Создание пользователя для песочницы терминала..."
-    
-    # Check if user already exists
+    local run_user="${1:-}"
+
+    step "Настройка пользователя песочницы терминала..."
+
+    # Create the user if we have root or sudo access
     if id -u "$term_user" >/dev/null 2>&1; then
         ok "Пользователь $term_user уже существует"
-        return 0
-    fi
-    
-    # Create user if we have root or sudo access
-    if [[ $EUID -eq 0 ]]; then
-        # We're root, create user directly
+    elif [[ $EUID -eq 0 ]]; then
         useradd -r -s /usr/sbin/nologin "$term_user"
         ok "Создан пользователь $term_user"
     elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-        # Have sudo access
         sudo useradd -r -s /usr/sbin/nologin "$term_user"
         ok "Создан пользователь $term_user"
     else
-        # No root/sudo access - warn but continue
         warn "Не удалось создать пользователя $term_user (нужны права root)"
         info "Вы можете создать его позже: sudo useradd -r -s /usr/sbin/nologin $term_user"
         return 0
     fi
-    
-    # Create sudoers rule
+
+    # Sudoers: the service user may run commands only as $term_user, never
+    # the other way round. root needs no rule; without a known service user
+    # no rule is written and any legacy over-broad rule is removed.
     local sudoers_file="/etc/sudoers.d/shizu-$term_user"
-    if [[ $EUID -eq 0 ]]; then
-        echo "$term_user ALL=(ALL) NOPASSWD: ALL" > "$sudoers_file"
-        chmod 0440 "$sudoers_file"
-        ok "Создано правило sudoers: $sudoers_file"
-    elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-        sudo sh -c "echo '$term_user ALL=(ALL) NOPASSWD: ALL' > $sudoers_file"
-        sudo chmod 0440 "$sudoers_file"
-        ok "Создано правило sudoers: $sudoers_file"
+    local rule=""
+    if [[ -n "$run_user" && "$run_user" != "root" ]]; then
+        rule="$run_user ALL=(shizu-term) NOPASSWD: ALL"
     fi
+
+    local tmp
+    tmp=$(mktemp)
+    if [[ -n "$rule" ]]; then
+        printf '%s\n' "$rule" > "$tmp"
+        if command -v visudo >/dev/null 2>&1 && ! visudo -cf "$tmp" >/dev/null 2>&1; then
+            warn "Правило sudoers не прошло проверку visudo и не было установлено"
+            rm -f "$tmp"
+            return 0
+        fi
+    fi
+    chmod 0440 "$tmp"
+
+    if [[ $EUID -eq 0 ]]; then
+        if [[ -n "$rule" ]]; then
+            install -m 0440 "$tmp" "$sudoers_file"
+            ok "Правило sudoers: $sudoers_file ($run_user → только $term_user)"
+        elif [[ -f $sudoers_file ]]; then
+            rm -f "$sudoers_file"
+            ok "Удалено избыточное правило sudoers: $sudoers_file"
+        fi
+    elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+        if [[ -n "$rule" ]]; then
+            sudo install -m 0440 "$tmp" "$sudoers_file"
+            ok "Правило sudoers: $sudoers_file ($run_user → только $term_user)"
+        elif sudo test -f "$sudoers_file"; then
+            sudo rm -f "$sudoers_file"
+            ok "Удалено избыточное правило sudoers: $sudoers_file"
+        fi
+    fi
+    rm -f "$tmp"
 }
 
 # Stage 2: Choose Python version
@@ -681,7 +709,7 @@ main() {
     stage_python
     stage_interface
     stage_systemd
-    create_term_user
+    create_term_user "$SERVICE_USER"
     stage_confirm
     run_python_installer
 }

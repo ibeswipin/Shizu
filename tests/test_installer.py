@@ -110,8 +110,11 @@ class RenderUnitTests(unittest.TestCase):
         self.assertIn("Restart=on-failure", text)
         self.assertIn("RestartSec=5", text)
         rw = [ln for ln in text.splitlines() if ln.startswith("ReadWritePaths=")][0]
-        for expected in ("data", ".git", "modules", ".config/shizu"):
+        # The checkout itself stays read-only: .git must never be writable by
+        # the service, or a module could rewrite the repository history.
+        for expected in ("data", "modules", ".config/shizu"):
             self.assertIn(expected, rw)
+        self.assertNotIn(".git", rw)
         self.assertIn(str(install.ROOT), text)
 
     def test_no_device_policy_that_would_break_stdin(self):
