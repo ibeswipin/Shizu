@@ -195,8 +195,10 @@ class EvaluatorMod(loader.Module):
         # the policy allows, and the session, storage, raw invoke and the login
         # chat are physically absent rather than filtered.
         client = app if owner else wrap(app, name="eval")
+        # SECURITY: self is NEVER exposed to non-owners. Through self, code can
+        # access self.db (full database), self.app (real client), self.bot, etc.
         attributes = {
-            "self": self,
+            "self": self if owner else None,
             "db": self.db if owner else None,
             "app": client,
             "c": client,
