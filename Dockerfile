@@ -41,7 +41,9 @@ RUN groupadd -r shizu && useradd -r -g shizu -d /opt/shizu -s /usr/sbin/nologin 
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /opt/venv /opt/venv
-COPY --chown=shizu:shizu shizu scripts start.sh install.sh pyproject.toml shizu-installer.toml ./
+COPY --chown=shizu:shizu shizu /opt/shizu/shizu
+COPY --chown=shizu:shizu scripts /opt/shizu/scripts
+COPY --chown=shizu:shizu start.sh install.sh pyproject.toml shizu-installer.toml /opt/shizu/
 
 VOLUME ["/opt/shizu/config.ini", "/opt/shizu/data", "/opt/shizu/.config/shizu"]
 USER shizu
