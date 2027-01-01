@@ -23,10 +23,11 @@ import sys
 import typing
 
 from shizu import utils
-from shizu.loader.handlers import HandlerRegistry
-from shizu.loader.models import LoadError, Module, SelfUnload
 from shizu.translator import Strings, Translator
 from shizu.types import InfiniteLoop
+
+from shizu.loader.handlers import HandlerRegistry
+from shizu.loader.models import LoadError, Module, SelfUnload
 
 
 def _hook_args(func, available: tuple) -> tuple:
@@ -195,5 +196,4 @@ class ModuleLifecycle:
         if module_module and module_module.__name__ in sys.modules:
             del sys.modules[module_module.__name__]
 
-        manager.compiled_modules.pop(module.name, None)
         return module.name

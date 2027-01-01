@@ -266,10 +266,7 @@ class Validators:
             text = str(value.get("text", "")).strip()
             if not text:
                 raise ValueError("Button text cannot be empty")
-            button = {
-                "text": text,
-                "url": Validators.Link().validate(value.get("url", "")),
-            }
+            button = {"text": text, "url": Validators.Link().validate(value.get("url", ""))}
             style = value.get("style")
             if style:
                 if style not in self.STYLES:

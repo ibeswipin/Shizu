@@ -42,7 +42,7 @@ class TelethonCompatibility:
             r"from telethon\.tl\.types import Message",
             r"from telethon\.tl\.types import.*Message",
             r"(?m)^def register\(cb\)",
-            r"(?m)^\s*(?:from|import)\s+(?:telethon|hikkatl|herokutl)\b",
+            r"(?m)^\s*(?:from|import)\s+(?:telethon|hikkatl)\b",
             r"strings\s*=\s*\{\s*[\"']name[\"']",
         ]
 
@@ -74,11 +74,7 @@ class TelethonCompatibility:
                 ):
                     continue
                 parameters = method.args.posonlyargs + method.args.args
-                if [parameter.arg for parameter in parameters[:3]] == [
-                    "self",
-                    "app",
-                    "message",
-                ]:
+                if [parameter.arg for parameter in parameters[:3]] == ["self", "app", "message"]:
                     return False
 
         return any(

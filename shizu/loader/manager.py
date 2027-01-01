@@ -27,8 +27,13 @@ from typing import Any
 from pyrogram import Client, types
 from telethon.tl.functions.channels import JoinChannelRequest
 
-from shizu import bot, database, dispatcher, health, loader, utils
+from shizu import bot, database, dispatcher, extrapatchs, health, loader, utils
 from shizu import logger as logger_
+from shizu.remote import RemoteModuleRegistry
+from shizu.security import SafeMode
+from shizu.telegram.exceptions import TelegramConnectionError
+from shizu.translator import Translator
+
 from shizu.loader.compat import TelethonCompatibility
 from shizu.loader.config import ModuleConfiguration
 from shizu.loader.dependencies import DependencyInstaller
@@ -40,10 +45,6 @@ from shizu.loader.registration import ModuleRegistrar
 from shizu.loader.scheduler import TaskScheduler
 from shizu.loader.sources import ModuleSources
 from shizu.loader.storage import CUSTOM_MODULES_PATH, save_module
-from shizu.remote import RemoteModuleRegistry
-from shizu.security import SafeMode
-from shizu.telegram.exceptions import TelegramConnectionError
-from shizu.translator import Translator
 
 
 class ModulesManager:
@@ -79,9 +80,7 @@ class ModulesManager:
         self.last_commands: dict[int, tuple] = {}
         self._libraries: dict[str, Library] = {}
         self.raw_modules: dict[str, str] = {}
-        self.compiled_modules: dict[str, tuple[str, str | None]] = {}
         self.module_load_errors: dict[tuple[str, str], str] = {}
-        self.module_capabilities: dict[tuple[str, str], frozenset] = {}
         self._join_requests: dict[str, tuple] = {}
 
         self.root_module: Module = None
@@ -93,18 +92,6 @@ class ModulesManager:
     def _pip_error(error: Exception) -> str:
         """pip's own error output, or the exception text when there is none"""
         return DependencyInstaller.error_output(error)
-
-    def _auto_port_enabled(self) -> bool:
-        """Whether Heroku/Hikka sources are recombined into native Shizu modules.
-
-        Reads ``auto_port_modules`` from the ShizuLoader config; defaults to True
-        when the config is not available yet (e.g. very early startup).
-        """
-        module = self.find_module_strict("ShizuLoader")
-        config = getattr(module, "config", None) if module else None
-        if config is not None and "auto_port_modules" in config:
-            return bool(config["auto_port_modules"])
-        return True
 
     def _is_telethon_module(self, source_code: str) -> bool:
         """Checks if the module is a Telethon module"""
@@ -121,6 +108,8 @@ class ModulesManager:
         for handler in logging.getLogger().handlers:
             if isinstance(handler, logger_.Telegramhandler):
                 handler.bind(self.bot_manager)
+
+        extrapatchs.MessageMagic(types.Message, app)
 
         if utils.is_tl_enabled(app):
             try:
@@ -176,21 +165,6 @@ class ModulesManager:
 
     def get_load_error(self, source: str, origin: str = "<string>") -> str:
         return self.module_load_errors.get(ModuleLoader.error_key(source, origin), "")
-
-    def record_capabilities(self, source: str, origin: str, report) -> None:
-        """Remember the static capability review for one source.
-
-        The BeSafe card is built before the source is transpiled, so the owner
-        sees the capabilities of the exact bytes being approved, keyed the same
-        way as the load errors.
-        """
-        key = ModuleLoader.error_key(source, origin)
-        self.module_capabilities[key] = getattr(report, "capabilities", frozenset())
-        if len(self.module_capabilities) > 64:
-            self.module_capabilities.pop(next(iter(self.module_capabilities)))
-
-    def capabilities_of(self, source: str, origin: str = "<string>") -> frozenset:
-        return self.module_capabilities.get(ModuleLoader.error_key(source, origin), frozenset())
 
     def save_local_module(self, name: str, source: str) -> str:
         path = str(save_module(self._local_modules_path, name, source))

@@ -14,8 +14,6 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 
-import functools
-import inspect
 from types import FunctionType
 from typing import TYPE_CHECKING, Any
 
@@ -125,34 +123,15 @@ def watcher(
 
 
 def on(custom_filters):
-    """Creates a filter for the command
-
-    Pyrogram's ``filters.create`` installs the callable as ``__call__`` of the
-    new Filter class, so invoking ``flt(client, message)`` actually delivers
-    three arguments: ``(flt, client, message)``. Gates written in the common
-    two-argument style ``(client, message)`` would therefore die with a
-    ``TypeError`` that escapes the dispatcher and silences the command. Adapt
-    two-argument callables here so every ``@loader.on`` gate keeps working.
-    """
+    """Creates a filter for the command"""
 
     def decorator(func):
         """Decorator for handling the command"""
-        if custom_filters.__module__ == "pyrogram.filters":
-            flt = custom_filters
-        else:
-            try:
-                params = len(inspect.signature(custom_filters).parameters)
-            except (TypeError, ValueError):
-                params = 3
-            if params == 2:
-                @functools.wraps(custom_filters)
-                def gate(_flt, client, message):
-                    return custom_filters(client, message)
-
-                flt = filters.create(gate)
-            else:
-                flt = filters.create(custom_filters)
-        func._filters = flt
+        func._filters = (
+            custom_filters
+            if custom_filters.__module__ == "pyrogram.filters"
+            else filters.create(custom_filters)
+        )
         return func
 
     return decorator

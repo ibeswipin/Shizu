@@ -57,9 +57,7 @@ def migrate_legacy_modules(legacy_directory, custom_directory, reserved_names):
             os.link(source, destination, follow_symlinks=False)
             source.unlink()
         except FileExistsError:
-            logging.warning(
-                "Custom module already exists; kept legacy file: %s", source
-            )
+            logging.warning("Custom module already exists; kept legacy file: %s", source)
         except OSError:
             logging.exception("Could not migrate local module %s", source)
         else:

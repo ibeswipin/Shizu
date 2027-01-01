@@ -23,9 +23,7 @@ def touches_core(file_path: str) -> bool:
     if not file_path:
         return False
     path = Path(os.path.abspath(file_path))
-    return (
-        CORE_MODULES_PATH in path.parents or CORE_MODULES_PATH in path.resolve().parents
-    )
+    return CORE_MODULES_PATH in path.parents or CORE_MODULES_PATH in path.resolve().parents
 
 
 def is_core_source(module_name: str, file_path: str, spec=None) -> bool:

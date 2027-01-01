@@ -22,6 +22,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 from typing import Any
 
 from shizu.besafe import BeSafe
+
 from shizu.loader.models import LoadError
 from shizu.loader.provenance import CORE_MODULES_PATH, is_core_source, touches_core
 
@@ -59,14 +60,12 @@ class ModuleCompiler:
             if statement.module in (None, "shizu"):
                 loader_names.update(
                     item.asname or item.name
-                    for item in statement.names
-                    if item.name == "loader"
+                    for item in statement.names if item.name == "loader"
                 )
             elif statement.module in ("loader", "shizu.loader"):
                 decorator_names.update(
                     item.asname or item.name
-                    for item in statement.names
-                    if item.name == "module"
+                    for item in statement.names if item.name == "module"
                 )
         for statement in tree.body:
             if not isinstance(statement, ast.ClassDef):
@@ -111,13 +110,9 @@ class ModuleCompiler:
             raise LoadError("The core module namespace is reserved for bundled code")
         if touches_core(file_path) or touches_core(getattr(spec, "origin", "")):
             if not trusted:
-                raise LoadError(
-                    "Core files require a bundled source and canonical namespace"
-                )
+                raise LoadError("Core files require a bundled source and canonical namespace")
             name = module_name.rsplit(".", 1)[-1]
-            spec = spec_from_file_location(
-                module_name, str(CORE_MODULES_PATH / f"{name}.py")
-            )
+            spec = spec_from_file_location(module_name, str(CORE_MODULES_PATH / f"{name}.py"))
         else:
             spec = spec or spec_from_file_location(module_name, file_path)
         module = cls.create(spec, trusted=trusted)

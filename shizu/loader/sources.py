@@ -21,10 +21,11 @@ import requests
 
 from shizu import health, utils
 from shizu.inter import inter
+from shizu.remote import RemoteModuleError
+
 from shizu.loader.compiler import ModuleCompiler
 from shizu.loader.provenance import CORE_MODULES_PATH, is_core_source
 from shizu.loader.storage import migrate_legacy_modules
-from shizu.remote import RemoteModuleError
 
 
 class ModuleSources:
@@ -42,9 +43,7 @@ class ModuleSources:
         )
         for path in core_modules:
             source_code = path.read_text(encoding="utf-8")
-            manager._register_local(
-                f"shizu.modules.{path.stem}", str(path), source_code
-            )
+            manager._register_local(f"shizu.modules.{path.stem}", str(path), source_code)
 
         reserved_names = {path.name for path in core_modules}
         migrate_legacy_modules(
@@ -96,9 +95,9 @@ class ModuleSources:
     def register_local(self, module_name: str, file_path: str, source_code: str):
         manager = self.manager
         try:
-            if not is_core_source(
-                module_name, file_path
-            ) and manager._is_telethon_module(source_code):
+            if not is_core_source(module_name, file_path) and manager._is_telethon_module(
+                source_code
+            ):
                 if not utils.is_tl_enabled(manager._app):
                     return
                 spec = ModuleCompiler.source_spec(

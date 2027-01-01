@@ -47,11 +47,17 @@ from shizu import database as database
 from shizu import dispatcher as dispatcher
 from shizu import extrapatchs as extrapatchs
 from shizu import health as health
-from shizu import termpolicy as termpolicy
 from shizu import utils as utils
 from shizu.besafe import BeSafe as BeSafe
-from shizu.dbproxy import SecurityError as SecurityError
 from shizu.inter import inter as inter
+from shizu.remote import RemoteModuleError as RemoteModuleError
+from shizu.remote import RemoteModuleRegistry as RemoteModuleRegistry
+from shizu.telegram.exceptions import TelegramConnectionError as TelegramConnectionError
+from shizu.translator import Strings as Strings
+from shizu.translator import Translator as Translator
+from shizu.types import InfiniteLoop as InfiniteLoop
+from shizu.types import StopLoop as StopLoop
+
 from shizu.loader import decorators as _decorators
 from shizu.loader import models as _models
 from shizu.loader.compiler import StringLoader as StringLoader
@@ -94,16 +100,6 @@ from shizu.loader.models import Library as Library
 from shizu.loader.models import LoadError as LoadError
 from shizu.loader.models import Module as Module
 from shizu.loader.models import SelfUnload as SelfUnload
-from shizu.remote import RemoteModuleError as RemoteModuleError
-from shizu.remote import RemoteModuleRegistry as RemoteModuleRegistry
-from shizu.safeproxy import SafeClient as SafeClient
-from shizu.safeproxy import SafeTelethon as SafeTelethon
-from shizu.safeproxy import wrap as wrap
-from shizu.telegram.exceptions import TelegramConnectionError as TelegramConnectionError
-from shizu.translator import Strings as Strings
-from shizu.translator import Translator as Translator
-from shizu.types import InfiniteLoop as InfiniteLoop
-from shizu.types import StopLoop as StopLoop
 
 _db = None
 _manager = None

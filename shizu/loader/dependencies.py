@@ -70,9 +70,6 @@ class DependencyInstaller:
             return None
         return cls.IMPORT_PACKAGES.get(name, name)
 
-    # Libraries the AST recombiner rewrites to Telethon; never install them.
-    REWRITTEN_LIBRARIES = frozenset({"herokutl", "hikkatl", "heroku", "hikka"})
-
     @classmethod
     def normalize_requirements(cls, requirements):
         result = []
@@ -80,8 +77,6 @@ class DependencyInstaller:
             match = re.match(r"^([A-Za-z][A-Za-z0-9_.-]*)(?=$|[<>=!~\[])", item)
             if match:
                 name = match[1]
-                if name.split(".", 1)[0] in cls.REWRITTEN_LIBRARIES:
-                    continue
                 if name.split(".", 1)[0] in sys.stdlib_module_names:
                     continue
                 item = cls.IMPORT_PACKAGES.get(name, name) + item[match.end() :]

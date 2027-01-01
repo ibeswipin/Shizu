@@ -19,6 +19,8 @@ import re
 import types
 from types import FunctionType
 
+from shizu import loader
+
 from shizu.loader.models import Module
 
 
@@ -139,17 +141,12 @@ class HandlerRegistry:
         self.manager = manager
 
     def collect(self, instance):
-        # Resolve helpers through this module, not the partially initialized
-        # `shizu.loader` package: during circular import the package may not
-        # have finished binding re-exported names yet.
-        from shizu.loader import handlers as _self
-
-        instance.raw_handlers = _self.get_raw_handlers(instance)
-        instance.command_handlers = _self.get_command_handlers(instance)
-        instance.watcher_handlers = _self.get_watcher_handlers(instance)
-        instance.message_handlers = _self.get_message_handlers(instance)
-        instance.callback_handlers = _self.get_callback_handlers(instance)
-        instance.inline_handlers = _self.get_inline_handlers(instance)
+        instance.raw_handlers = loader.get_raw_handlers(instance)
+        instance.command_handlers = loader.get_command_handlers(instance)
+        instance.watcher_handlers = loader.get_watcher_handlers(instance)
+        instance.message_handlers = loader.get_message_handlers(instance)
+        instance.callback_handlers = loader.get_callback_handlers(instance)
+        instance.inline_handlers = loader.get_inline_handlers(instance)
 
     def register(self, instance):
         manager = self.manager

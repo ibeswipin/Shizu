@@ -45,7 +45,7 @@ import time
 from urllib.parse import quote, unquote, urlparse
 
 import requests
-from aiogram.types import BufferedInputFile
+from aiogram.types import InputFile
 from pyrogram import Client, enums, types
 
 from shizu import loader, utils
@@ -150,13 +150,6 @@ class Loader(loader.Module):
                 lambda: self.strings("cfg_notify_updates"),
                 validator=loader.validators.Boolean(),
                 label=lambda: self.strings("cfg_label_notify_updates"),
-            ),
-            loader.ConfigValue(
-                "auto_port_modules",
-                True,
-                lambda: self.strings("cfg_auto_port_modules"),
-                validator=loader.validators.Boolean(),
-                label=lambda: self.strings("cfg_label_auto_port_modules"),
             ),
             loader.ConfigValue(
                 "update_check_interval",
@@ -329,8 +322,8 @@ class Loader(loader.Module):
                 if not state.get("diff_sent"):
                     await self.bot.bot.send_document(
                         self.me.id,
-                        BufferedInputFile(
-                            self._update_diff_file(update).getvalue(),
+                        InputFile(
+                            self._update_diff_file(update),
                             filename="module-update.diff",
                         ),
                         caption=self.strings("update_diff_caption").format(
@@ -616,7 +609,7 @@ class Loader(loader.Module):
         return None
 
     async def _install_remote(self, message, url: str, headers=None):
-        dop_help = "▫️"
+        dop_help = "<emoji id=5100652175172830068>▫️</emoji>"
         try:
             item = await self.all_modules._remote_source(url, headers)
             await message.answer(self.strings("check"))
@@ -651,30 +644,7 @@ class Loader(loader.Module):
                 )
             return await message.answer(self.strings("not_module"))
         await self.all_modules.call_hook(module, "on_dlmod")
-        return await self._answer_or_send(
-            message, await self._loaded_text(module, dop_help)
-        )
-
-    async def _answer_or_send(self, message, text: str):
-        """Answer by editing the command message, with graceful degradation.
-
-        ``DOCUMENT_INVALID`` is raised both when editing a message that carries a
-        document and when the text references a custom emoji the account cannot
-        use. Each retry drops more markup so the result is never lost.
-        """
-        try:
-            return await message.answer(text)
-        except Exception:
-            pass
-        try:
-            return await message.reply_text(text)
-        except Exception:
-            pass
-        # Strip custom-emoji tags (invalid premium emoji trigger DOCUMENT_INVALID)
-        # and retry as a plain reply.
-        clean = re.sub(r"<emoji[^>]*>.*?</emoji>", "", text)
-        clean = re.sub(r"<emoji[^>]*/>", "", clean)
-        return await message.reply_text(clean)
+        return await message.answer(await self._loaded_text(module, dop_help))
 
     @loader.command()
     async def updatemod(self, app: Client, message: types.Message):
@@ -776,8 +746,7 @@ class Loader(loader.Module):
     async def _send_update_file(self, call, file):
         if getattr(call, "message", None):
             return await self.bot.bot.send_document(
-                call.message.chat.id,
-                BufferedInputFile(file.getvalue(), filename=file.name),
+                call.message.chat.id, InputFile(file, filename=file.name)
             )
         return await self.app.send_document(call.form["chat"], file)
 
@@ -914,19 +883,8 @@ class Loader(loader.Module):
             if getattr(module, "author", None)
             else ""
         )
-        compiled = self.all_modules.compiled_modules.get(module.name)
-        badge = ""
-        if compiled and compiled[1]:
-            label = "Pyrogram" if compiled[1] == "pyrogram" else "Shizu-Telethon"
-            badge = f"\n\n🔄 <b>Перекомбинировано под Shizu</b> (<code>{label}</code>)"
         return (
-            header
-            + command_descriptions
-            + "\n"
-            + inline_descriptions
-            + "\n"
-            + footer
-            + badge
+            header + command_descriptions + "\n" + inline_descriptions + "\n" + footer
         )
 
     def _besafe(self):
@@ -1008,7 +966,11 @@ class Loader(loader.Module):
     async def loadmod(self, app: Client, message: types.Message):
         """Load a module from a file. Usage: reply to the file"""
         reply = message.reply_to_message
-        dop_help = "🔸"
+        dop_help = (
+            "<emoji id=5100652175172830068>🔸</emoji>"
+            if message.from_user.is_premium
+            else "🔸"
+        )
 
         file = (
             message if message.document else reply if reply and reply.document else None
@@ -1061,10 +1023,7 @@ class Loader(loader.Module):
         if module_name == "BAN":
             return await message.answer(self.strings("loaded_banned"))
 
-        compiled = self.all_modules.compiled_modules.get(module_name)
-        self.all_modules.save_local_module(
-            module_name, compiled[0] if compiled else module_source
-        )
+        self.all_modules.save_local_module(module_name, module_source)
 
         if not (module := self.all_modules.get_module(module_name, True)):
             return await message.answer(
@@ -1124,16 +1083,11 @@ class Loader(loader.Module):
 
         utils.restart()
 
-    # Resolved from the installed package, not the launch directory: starting
-    # Shizu from elsewhere used to make every `-c` core lookup miss.
-    CORE_DIR = os.path.realpath(utils.get_base_dir())
+    CORE_DIR = os.path.realpath("shizu")
 
     def _source(self, module) -> bytes:
         mod = inspect.getmodule(module)
         name = getattr(mod, "__name__", "")
-        compiled = self.all_modules.compiled_modules.get(module.name)
-        if compiled:
-            return compiled[0].encode("utf-8")
         if source := self.all_modules.raw_modules.get(name):
             return source.encode("utf-8")
         origin = self._origin(module)
