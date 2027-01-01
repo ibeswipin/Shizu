@@ -74,10 +74,11 @@ Step-by-step interactive installer for Shizu.
 
 Options:
   --help, -h     Show this help
-  --reinstall    Reinstall without resetting Telegram session
-  --remove       Fully remove everything
+  --reinstall    Reinstall without resetting Telegram session or backup.key
+  --remove       Remove everything except Telegram session (backup.key preserved)
   --run          Just run Shizu
   --update       Check for GitHub updates (current branch)
+  --no-start     Prepare dependencies only, do not start the service
   --dry-run      Show the exact actions without changing the system
 
 Without options: runs interactive step-by-step installer.
@@ -107,9 +108,10 @@ get_service_name() {
 # Handle command-line options
 case "${1:-}" in
     --reinstall) REINSTALL=1; shift ;;
-    --remove) FULL_REMOVE=1; shift ;;
+    --remove) FULL_REMOVE_KEEP_SESSION=1; shift ;;
     --run) SKIP_INSTALL=1; shift ;;
     --update) CHECK_UPDATE=1; shift ;;
+    --no-start) NO_START=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
 esac
 
@@ -506,9 +508,10 @@ handle_existing() {
             info "Виртуальные среды уже удалены"
         fi
 
-        # Remove config and data (if exist)
-        if [[ -f "$SHIZU_ROOT/config.ini" || -d "$SHIZU_ROOT/data" || -d "$SHIZU_ROOT/sessions" || -f "$SHIZU_ROOT/backup.key" || -f "$SHIZU_ROOT/db.json" ]]; then
-            rm -rf "$SHIZU_ROOT/config.ini" "$SHIZU_ROOT/data" "$SHIZU_ROOT/sessions" "$SHIZU_ROOT/backup.key" "$SHIZU_ROOT/db.json"
+        # Remove config and data (if exist). Preserve backup.key because
+        # encrypted backups are unreadable without it, even when keeping session.
+        if [[ -f "$SHIZU_ROOT/config.ini" || -d "$SHIZU_ROOT/data" || -d "$SHIZU_ROOT/sessions" || -f "$SHIZU_ROOT/db.json" ]]; then
+            rm -rf "$SHIZU_ROOT/config.ini" "$SHIZU_ROOT/data" "$SHIZU_ROOT/sessions" "$SHIZU_ROOT/db.json"
             ok "Конфигурация и данные удалены (включая db.json)"
         else
             info "Конфигурация уже удалена"
