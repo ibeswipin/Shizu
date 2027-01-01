@@ -46,6 +46,12 @@ shizu-tl.session*
 telethon_sessions.sqlite3*
 telethon_sessions.key
 
+# Security - sensitive files
+backup.key
+.shizu-backup
+shizu-*.json
+release-private.pem
+
 # IDE / OS
 db.json
 config.ini
@@ -63,15 +69,15 @@ Thumbs.db
 *.orig
 *_backup
 
-# Specific exclusions (keep existing)
-/ shizu/modules/*
-!/shizu/modules/__init__.py
-!/shizu/modules/core/
-/ shizu/modules/core/*
-!/shizu/modules/core/*.py
+# Third-party modules - ignore all user-installed modules
+shizu/modules/
+!shizu/modules/__init__.py
+!shizu/modules/core/
+shizu/modules/core/
+!shizu/modules/core/*.py
 
 # Keep script files tracked
-!/scripts/install.py
-!/scripts/panel_demo.py
-!/scripts/shizu_installer.py
-!/scripts/installer/
+!scripts/install.py
+!scripts/panel_demo.py
+!scripts/shizu_installer.py
+!scripts/installer/
