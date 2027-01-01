@@ -21,6 +21,7 @@ from importlib.machinery import ModuleSpec
 from shizu import utils
 from shizu.translator import Strings, Translator
 
+from shizu.database.ModuleDB import ModuleDB
 from shizu.loader.compat import TelethonCompatibility
 from shizu.loader.compiler import ModuleCompiler
 from shizu.loader.handlers import HandlerRegistry
@@ -77,7 +78,7 @@ class ModuleRegistrar:
             ):
                 continue
             self.replace_clashing(module, value)
-            self.bind_class(value)
+            self.bind_class(value, trusted)
             instance = value()
             self.bind_instance(instance, is_telethon)
             handlers.collect(instance)
@@ -112,9 +113,14 @@ class ModuleRegistrar:
         # Replacement teardown must not remove the new module's namespace.
         sys.modules[module.__name__] = module
 
-    def bind_class(self, value):
+    def bind_class(self, value, trusted):
         manager = self.manager
-        value.db = manager._db
+        # Core modules get full database access; third-party modules get a
+        # restricted wrapper that only exposes their own namespace.
+        if not trusted:
+            value.db = ModuleDB(manager._db, value.__name__)
+        else:
+            value.db = manager._db
         value.all_modules = manager
         value.bot = manager.bot_manager
         value._bot = manager.bot_manager.bot
